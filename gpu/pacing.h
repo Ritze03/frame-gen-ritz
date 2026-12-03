@@ -356,6 +356,15 @@ namespace framegen::pacing
 	// a game that no longer needs it).
 	constexpr double kStopDwellMs     = 1000.0;
 	constexpr double kStartDwellMs    = 300.0;
+	// A game that FELL far below the output rate re-starts generating without that dwell, and
+	// the steady rate re-seeds from the 8-sample median once that median is more than
+	// kStepRatio x the steady interval (a real step, not a hitch: a median shrugs off up to 3
+	// of 8 samples). Why: the steady rate moves at most ~m^2 / kSteadyTau per frame (each
+	// interval is clamped to 2x the mean), so a game falling 400 -> 60 fps took ~1.3 s to cross
+	// the start band (+ the 0.3 s dwell) with generation off the whole time; a fixed multiplier
+	// has no such decision. Inside the band (ratio < kDecisiveStartRatio) nothing changes.
+	constexpr double kStepRatio           = 1.5;
+	constexpr double kDecisiveStartRatio  = 1.5;
 	// The steady rate's time constant, and how far one interval may stray from the running
 	// value before it is clamped (a hitch counts as two frame times, not as 50 ms).
 	constexpr double kSteadyTauMs     = 300.0;
@@ -814,6 +823,9 @@ namespace framegen::pacing
 			m_flMs += w * ( xc - m_flMs );
 		}
 
+		// Re-seed the mean on a step (see kStepRatio); keeps the young-history seed state.
+		void Snap( double flMs ) { if ( m_nN > kIntervalWindow ) m_flMs = ClampIntervalMs( flMs ); }
+
 		bool   Valid() const { return m_nN >= kMinSamples; }
 		// Past the seeding median and covering one time constant of frames: noise of about
 		// 1% at 10% jitter, not the 4-sample median's ~6%. The first generate / pass
@@ -1072,6 +1084,8 @@ namespace framegen::pacing
 				NoteSpike( tNs, ulInterval );
 				m_Est.AddInterval( ulInterval );
 				m_Steady.AddInterval( double( ulInterval ) / double( kNsPerMs ) );
+				if ( m_Est.Valid() && m_Est.IntervalMs() > kStepRatio * m_Steady.IntervalMs() )
+					m_Steady.Snap( m_Est.IntervalMs() );
 				m_flLastIntervalMs = ClampIntervalMs( double( ulInterval ) / double( kNsPerMs ) );
 			}
 
@@ -1720,7 +1734,7 @@ namespace framegen::pacing
 					m_ulFlipSince = in.now;
 				}
 				const Ns ulDwell = Ns( ( m_bGen ? kStopDwellMs : kStartDwellMs ) * 1e6 );
-				if ( in.now >= m_ulFlipSince + ulDwell )
+				if ( in.now >= m_ulFlipSince + ulDwell || ( !m_bGen && flRatio >= kDecisiveStartRatio ) )
 				{
 					m_bGen = !m_bGen;
 					m_bFlipPend = false;
