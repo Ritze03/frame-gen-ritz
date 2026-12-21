@@ -26,6 +26,13 @@
 // per output pixel (V3.md 3.16), every pc.lw-th pixel of the raster, the first pc.lh of them, into the T-field slot after the interior ones.
 // Settings::v3Blend (-DV3B=1 build, P_V3_SYNTH_B, Rgba8 / Bgra8 only): mode bits 4..7 = the variant 1..V3B_NETS (1 Fluidity, 2 Consistency; host: V3M_BLEND_SHIFT, kV3BlendMax); the plain build does not read them.
 // The per-format variants (step F) go through the V3_* macros of v3_format.glsl (YUV also writes its CbCr plane once per 2x2 block, as v2_morph.glsl).
+// -DV4=1 (MotionVersion::V4, gpu/V4.md section 7; with -DV3B=1 = V4.0 Hybrid): per interior sample C = mix(easy, hard, h). "hard" is steps 3..7 above with
+// two changes (only clear failures smear; the smear sets also move along the blur vector v3_project -DV4=1 stored), "easy" one moved sample of the nearer
+// frame plus the other frame's low-pass difference. Each is computed only where its share is not 0. Sign convention of the T-field (v3_project: gA = F01,
+// gB = F10, full-resolution px here): for a sure pixel gA = v and gB = -v (v = the motion prev -> curr), the taps are prev(x - t v), curr(x + (1 - t) v).
+#if defined(V4)
+#undef V3L   // hook (l) is never combined with V4
+#endif
 #include "common.glsl"
 #include "v3_common.glsl"
 #include "v3_format.glsl"
@@ -215,6 +222,121 @@ float v3StaticWeight(ivec2 p, uint sbits, vec3 sa, vec3 sc, float em, float em0,
     return ws;
 }
 
+#if defined(V4)
+// ---- V4's easy path. All colours are raw sample values (YUV: Y, Cb, Cr); only Y is sharpened and limited there.
+#ifndef V4_OCC0
+#define V4_OCC0 0.02   // occlusion / hole over which the hard path takes over
+#endif
+#ifndef V4_OCC1
+#define V4_OCC1 0.15
+#endif
+#ifndef V4_UNS0
+#define V4_UNS0 0.1   // the same for unsure
+#endif
+#ifndef V4_UNS1
+#define V4_UNS1 0.3
+#endif
+#ifndef V4_PX0
+#define V4_PX0 0.5   // ... for the two vectors disagreeing |gA + gB|, and for the blur length |b|; full-resolution px
+#endif
+#ifndef V4_PX1
+#define V4_PX1 1.5
+#endif
+#ifndef V4_EDGE0
+#define V4_EDGE0 -4.0   // ... for how far a tap lies outside the frame (negative: inside), px
+#endif
+#ifndef V4_EDGE1
+#define V4_EDGE1 -1.0
+#endif
+#ifndef V4_LP_BASE
+#define V4_LP_BASE 2.0   // the last test: low-pass difference (levels) that is still taken for a small misplacement,
+#endif
+#ifndef V4_LP_CON
+#define V4_LP_CON 0.35   // ... plus this share of the near texels' contrast; the ramp above that is V4_LP_RAMP wide
+#endif
+#ifndef V4_LP_RAMP
+#define V4_LP_RAMP 4.0
+#endif
+#ifndef V4_SM0
+#define V4_SM0 0.6   // the smear value over which the hard path's smear ramps in (only clear failures)
+#endif
+#ifndef V4_SM1
+#define V4_SM1 0.95
+#endif
+float v4Max3(vec3 v) { return max(v.r, max(v.g, v.b)); }
+// The nearer frame at pos: a 5-tap Catmull-Rom sample (the 9-tap bilinear form without its corners, renormalised) limited to the range [lo, hi] of the
+// 2x2 texels around pos. YUV: Cb, Cr are one bilinear sample, and lo = hi = that in those channels (no contrast, no limit there).
+vec3 v4Sharp(sampler2D s, vec2 pos, out vec3 lo, out vec3 hi) {
+    pos = roundEven(pos * 32.0) * (1.0 / 32.0);
+    const vec2 i = floor(pos), f = pos - i;
+    const vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    const vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+    const vec2 w12 = w1 + w2;   // >= 1
+    const vec2 size = vec2(pc.W, pc.H);
+    const vec2 u0 = (i - 0.5) / size, u12 = (i + 0.5 + w2 / w12) / size, u3 = (i + 2.5) / size;
+    const float a = w12.x * w0.y, b = w0.x * w12.y, c = w12.x * w12.y, d = w3.x * w12.y, e = w12.x * w3.y;
+    const vec3 sum = a * textureLod(s, vec2(u12.x, u0.y), 0.0).rgb + b * textureLod(s, vec2(u0.x, u12.y), 0.0).rgb + c * textureLod(s, u12, 0.0).rgb
+                   + d * textureLod(s, vec2(u3.x, u12.y), 0.0).rgb + e * textureLod(s, vec2(u12.x, u3.y), 0.0).rgb;
+    lo = vec3(1e9); hi = vec3(-1e9);
+    for (int k = 0; k < 4; k++) {
+        const vec3 v = texelFetch(s, clamp(ivec2(i) + ivec2(k & 1, k >> 1), ivec2(0), ivec2(pc.W - 1, pc.H - 1)), 0).rgb;
+        lo = min(lo, v);
+        hi = max(hi, v);
+    }
+    return clamp(sum / (a + b + c + d + e), lo, hi);
+}
+// the low-pass of a frame around pos: 4 bilinear samples
+vec3 v4Low(sampler2D t, sampler2D tc, vec2 pos) {
+    vec3 s = vec3(0.0);
+    for (int k = 0; k < 4; k++) s += V3_TAP(t, tc, pos + vec2((k & 1) == 0 ? -0.75 : 0.75, k < 2 ? -0.75 : 0.75)).rgb;
+    return 0.25 * s;
+}
+// The easy colour (raw values) from the taps P in prev and Q in curr. hd = the last test: the two low-pass values differ by more than a small
+// misplacement of the near frame's own edge explains (levels).
+vec3 v4Easy(vec2 P, vec2 Q, float t, out float hd) {
+    const bool np = t < 0.5;   // prev is the nearer frame
+    const vec2 nearPos = np ? P : Q, farPos = np ? Q : P;
+    vec3 lo, hi, sharp, lpN, lpF;
+#if defined(FG_YUV)
+    if (np) {
+        sharp = v4Sharp(texPrev, nearPos, lo, hi);
+        lpN = v4Low(texPrev, texPrevC, nearPos);
+        lpF = v4Low(texCurr, texCurrC, farPos);
+    } else {
+        sharp = v4Sharp(texCurr, nearPos, lo, hi);
+        lpN = v4Low(texCurr, texCurrC, nearPos);
+        lpF = v4Low(texPrev, texPrevC, farPos);
+    }
+    {
+        const vec2 q = roundEven(nearPos * 32.0) * (1.0 / 32.0);
+        const vec2 cs = 2.0 * vec2((pc.W + 1) >> 1, (pc.H + 1) >> 1);
+        const vec2 cc = np ? textureLod(texPrevC, (q + 1.0) / cs, 0.0).rg : textureLod(texCurrC, (q + 1.0) / cs, 0.0).rg;
+        sharp.yz = cc; lo.yz = cc; hi.yz = cc;
+    }
+#else
+    if (np) {
+        sharp = v4Sharp(texPrev, nearPos, lo, hi);
+        lpN = v4Low(texPrev, texPrev, nearPos);
+        lpF = v4Low(texCurr, texCurr, farPos);
+    } else {
+        sharp = v4Sharp(texCurr, nearPos, lo, hi);
+        lpN = v4Low(texCurr, texCurr, nearPos);
+        lpF = v4Low(texPrev, texPrev, farPos);
+    }
+#endif
+    const vec3 ln = V3_LEVELS(lpN), lf = V3_LEVELS(lpF), l0 = V3_LEVELS(lo), l1 = V3_LEVELS(hi);
+    const vec3 dLow = V3_D(ln, lf), con = V3_D(l1, l0);
+    hd = smoothstep(0.0, V4_LP_RAMP, v4Max3(dLow) - V4_LP_BASE - V4_LP_CON * v4Max3(con));
+    vec3 C = sharp + (np ? t : 1.0 - t) * (lpF - lpN);   // the far frame only shifts the coarse brightness
+#if defined(FG_YUV)
+    C.x = clamp(C.x, min(lo.x, lpF.x), max(hi.x, lpF.x));
+#else
+    C = clamp(C, min(lo, lpF), max(hi, lpF));
+#endif
+    return C;
+}
+#endif
+
 void main() {
     const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (p.x >= pc.W || p.y >= pc.H) return;
@@ -231,6 +353,18 @@ void main() {
     const bool cut = ax[gOff() + G_MODE] == 1u;
     const uint sbits = sCellBits(sCell(vec2(p)));   // C of v3_enclose: bit 0 an overlay near this pixel, bit 1 a tap of this pixel can land near one
     const bool nearS = (sbits & 1u) != 0u, nearT = (sbits & 2u) != 0u;
+#if defined(V4)
+    // the overlay bits C of the 4 nearest cells, bilinear (any bit = 1): overlays are the hard path's job
+    float v4Over;
+    {
+        const vec2 s = (vec2(p) + 0.5) * (1.0 / float(V3_BLOCK * pc.fscale)) - 0.5;
+        const vec2 i = floor(s), f = s - i;
+        float c[4];
+        for (int k = 0; k < 4; k++) c[k] = sCellBits(clamp(ivec2(i) + ivec2(k & 1, k >> 1), ivec2(0), ivec2(s8W() - 1, s8H() - 1))) != 0u ? 1.0 : 0.0;
+        v4Over = mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y);
+    }
+    const bool v4Dumped = (pc.mode & V3M_DUMP) != 0 && p.y * pc.W + p.x < pc.lw * pc.lh && (p.y * pc.W + p.x) % pc.lw == 0;
+#endif
 
     vec3 acc = vec3(0.0);
     float accA = 0.0, ws = 0.0;
@@ -248,16 +382,63 @@ void main() {
             const int tf = pc.fdOff + 8 * N + (k - pc.iter) * 4 * N;
             vec2 gA = vec2(0.0), gB = vec2(0.0);
             vec4 rA = vec4(0.0), rB = vec4(0.0);   // (o, hole, u, 0) of A and B: bilinear too (a ramp of a few px, not a step at the flow grid)
+#if defined(V4)
+            vec2 bj[4];   // the records' blur vectors
+#endif
             for (int j = 0; j < 4; j++) {
                 const int o = tf + 4 * (fc[j].y * pc.fw + fc[j].x);
                 gA += bw[j] * unpackHalf2x16(floatBitsToUint(fl[o]));
                 gB += bw[j] * unpackHalf2x16(floatBitsToUint(fl[o + 1]));
                 rA += bw[j] * unpackUnorm4x8(floatBitsToUint(fl[o + 2]));
                 rB += bw[j] * unpackUnorm4x8(floatBitsToUint(fl[o + 3]));
+#if defined(V4)
+                bj[j] = vec2(unpackUnorm4x8(floatBitsToUint(fl[o + 2])).w, unpackUnorm4x8(floatBitsToUint(fl[o + 3])).w) * 16.0 - 8.0;
+#endif
             }
             gA *= fsc;
             gB *= fsc;
             const vec2 xp = vec2(p);
+#if defined(V4)
+            // the blur vector: the records' are axes, so each takes the sign that agrees with the record of the largest weight
+            vec2 b = vec2(0.0);
+            {
+                const int j0 = (fa.x > 0.5 ? 1 : 0) + (fa.y > 0.5 ? 2 : 0);
+                for (int j = 0; j < 4; j++) b += bw[j] * (dot(bj[j], bj[j0]) < 0.0 ? -bj[j] : bj[j]);
+                if (dot(b, b) < 0.25) b = vec2(0.0);   // below 0.5 px: none (a stored zero does not decode to exactly 0)
+            }
+            // how much of the hard path this sample needs. Cheap tests first: occlusion / hole, unsure, the two vectors disagree, blur, overlay
+            const vec2 ve = 0.5 * (gA - gB);
+            const vec2 eP = xp - t * ve, eQ = xp + (1.0 - t) * ve;
+            float hard = max(smoothstep(V4_OCC0, V4_OCC1, max(max(rA.x, rA.y), max(rB.x, rB.y))), smoothstep(V4_UNS0, V4_UNS1, max(rA.z, rB.z)));
+            hard = max(hard, max(smoothstep(V4_PX0, V4_PX1, length(gA + gB)), smoothstep(V4_PX0, V4_PX1, length(b))));
+            {   // ... the frame border (a tap within 4 px of it or past it)
+                const vec2 o = max(max(-0.5 - eP, eP - vec2(pc.W, pc.H) + 0.5), max(-0.5 - eQ, eQ - vec2(pc.W, pc.H) + 0.5));
+                hard = max(hard, max(v4Over, smoothstep(V4_EDGE0, V4_EDGE1, max(o.x, o.y))));
+            }
+            if (hard < 1.0) {   // ... CrosshairV2's mask within a tap's 6x6 texels
+                const ivec2 qa = ivec2(floor(V3_UIP(eP))), qc = ivec2(floor(V3_UIP(eQ)));
+                if (uiHitA(qa - 2, qa + 3) || uiHitC(qc - 2, qc + 3)) hard = 1.0;
+            }
+            vec3 easy = vec3(0.0);
+            if (hard < 0.999) {
+                vec3 raw;
+                if (dot(gA, gA) < 1.0 / 1024.0 && dot(gB, gB) < 1.0 / 1024.0) raw = (1.0 - t) * s0.rgb + t * s1.rgb;   // stands still (< 1/32 px)
+                else {
+                    float hd;
+                    raw = v4Easy(eP, eQ, t, hd);
+                    hard = max(hard, hd);
+                }
+                easy = V3_LEVELS(raw);
+#if defined(FG_FORMAT_F16)
+                if (any(isnan(easy)) || any(isinf(easy))) { easy = vec3(0.0); hard = 1.0; }   // a source that is not finite: V3's guard decides
+#endif
+            }
+            // (bilinear weights do not sum to exactly 1: snap, so that a plain case evaluates one path only)
+            if (hard > 0.999) hard = 1.0;
+            if (hard < 0.001) hard = 0.0;
+            vec3 mixed = easy;
+            if (hard > 0.0 || v4Dumped) {   // the hard path: V3's code (the weights dump always wants its record)
+#endif
             const vec2 pAp = xp - t * gA, pAc = xp + (1.0 - t) * gA;
             const vec2 pBc = xp - (1.0 - t) * gB, pBp = xp + t * gB;
             V3WIn wi;
@@ -339,11 +520,19 @@ void main() {
             }
 #endif
             // step 6: the smear along the motion where the estimate is unsure (no smear at all with v3Smear = 0)
+#if defined(V4)
+            // only clear failures smear (V3_SMS); the blur along b runs on its own, also with v3Smear = 0
+            const float sClear = wo.s * smoothstep(V4_SM0, V4_SM1, wo.s);
+            const float V3_SMS = pc.smear > 0.0 && sClear > 1.0 / 16.0 ? sClear : 0.0;
+            if (sane && (V3_SMS > 0.0 || b != vec2(0.0))) {
+#else
+#define V3_SMS wo.s
             if (sane && pc.smear > 0.0 && wo.s > 1.0 / 16.0) {
-                const float amt = 0.5 * pc.smear * wo.s;
+#endif
+                const float amt = 0.5 * pc.smear * V3_SMS;
                 const float kA = min(1.0, 48.0 / max(wi.lenA * 2.0 * amt, 1e-3)), kB = min(1.0, 48.0 / max(wi.lenB * 2.0 * amt, 1e-3));   // |tau g| <= 48 px
                 vec3 Cm = 3.0 * C;
-                const float lat = V3_LAT * smoothstep(V3_LAT0, V3_LAT1, wo.s);
+                const float lat = V3_LAT * smoothstep(V3_LAT0, V3_LAT1, V3_SMS);
                 for (int j = -2; j <= 2; j++) {
                     if (j == 0) continue;
                     const float tj = float(j) * amt;
@@ -353,7 +542,11 @@ void main() {
                     float h_;
                     // (tuning 3) the 4 smear sets also sit on a plus of radius lat around the pixel: where the estimate is unsure the colour is low-passed across the motion too,
                     // so that no block edge of the vector field survives (taps of a hypothesis stay on its own line, shifted)
+#if defined(V4)
+                    const vec2 xs = xp + lat * (((j + 2) & 1) == 0 ? vec2(float(j < 0 ? 1 : -1), 0.0) : vec2(0.0, float(j < 0 ? 1 : -1))) + (0.5 * float(j)) * b;
+#else
                     const vec2 xs = xp + lat * (((j + 2) & 1) == 0 ? vec2(float(j < 0 ? 1 : -1), 0.0) : vec2(0.0, float(j < 0 ? 1 : -1)));
+#endif
                     const vec2 aP = xs - tA * gA, aC = xs + (1.0 - tA) * gA, bP = xs + tB * gB, bC = xs - (1.0 - tB) * gB;
                     v3Pair(aP, aC, nearT, cAp, cAc, so_, e_, h_ V3L_DUM);
                     v3Pair(bP, bC, nearT, cBp, cBc, so_, e_, h_ V3L_DUM);
@@ -364,7 +557,11 @@ void main() {
                     }
                     Cm += (3.0 - abs(float(j))) * (wo.w[0] * cAp + wo.w[1] * cAc + wo.w[2] * cBp + wo.w[3] * cBc);
                 }
+#if defined(V4)
+                C = mix(C, Cm * (1.0 / 9.0), max(smoothstep(0.05, 0.5, V3_SMS), smoothstep(V4_PX0, V4_PX1, length(b))));
+#else
                 C = mix(C, Cm * (1.0 / 9.0), smoothstep(0.05, 0.5, wo.s));
+#endif
             }
             // (task 109) the weight still on hypotheses whose taps both lie outside (both hypotheses outside: all of it) takes the zero-vector blend of the
             // two real frames at the pixel, not a mix of border texels
@@ -402,7 +599,13 @@ void main() {
             // (task 107) the synthesis never stores a non-finite value (a UNORM store turns a NaN into black): where the colour is undefined the pixel is the
             // plain time blend of the two real frames at t. Nothing in the tested range reaches it (the output is byte-identical with the line removed).
             if (any(isnan(C)) || any(isinf(C))) C = blend0;
+#if defined(V4)
+            mixed = mix(easy, C, hard);
+            }
+            v = V3_QUANT(mixed);
+#else
             v = V3_QUANT(C);
+#endif
             a = mix(s0.a, s1.a, t);
         }
         acc += w * v;

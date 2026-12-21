@@ -11,9 +11,27 @@
 // w3 = packUnorm4x8(oB, holeB, uB, 0).
 // G.failMix f (v3_decide, Y2; 0 until then): the vectors become mix(estimated, camera model, f), u = max(u, f), o and hole x (1 - f). G.mode == 1
 // (scene cut, Y2): nothing is written (the synth copies a real frame). Thread (0,0,0) of the dispatch writes u[0] = G.unsureCopy (f = 1: W H).
+// -DV4=1 (MotionVersion::V4, gpu/V4.md section 7): also reads the error ellipses EL (binding 16, v4_edge) and puts a blur vector per flow px into the
+// spare bytes: w2.w = x, w3.w = y, full-resolution px / 16 + 0.5 (range -8 .. 8; an axis: its sign means nothing). The synthesis takes < 0.5 px as none.
 #include "common.glsl"
 #include "v3_common.glsl"
 #include "v3_maps.glsl"
+#if defined(V4)
+#include "v4_common.glsl"
+vec2 v4Src[2];   // hyp() leaves the place (flow px) each hypothesis read its vector from
+#ifndef V4_BLUR_SD
+#define V4_BLUR_SD 1.5     // blur length in standard deviations of the position error (at t = 0.5)
+#endif
+#ifndef V4_BLUR_MAX
+#define V4_BLUR_MAX 8.0    // longest blur, full-resolution px (the record holds -8 .. 8)
+#endif
+#ifndef V4_BLUR_VIS0
+#define V4_BLUR_VIS0 0.5   // visible error (levels) over which the blur ramps in: in a flat place a position error cannot be seen
+#endif
+#ifndef V4_BLUR_VIS1
+#define V4_BLUR_VIS1 2.0
+#endif
+#endif
 layout(local_size_x = 8, local_size_y = 8) in;
 
 // the filled field FF[dir] at a flow-px position q (index coordinates), bilinear, clamped to the frame
@@ -42,6 +60,9 @@ void hyp(int dir, float tt, vec2 m, float f, out vec2 gv, out vec3 ohu) {
     p = m - tt * ffBil(dir, p);
     p = m - tt * ffBil(dir, p);
     gv = ffBil(dir, p);
+#if defined(V4)
+    v4Src[dir] = p;
+#endif
     const float r = length(p + tt * gv - m);
     const ivec2 pi = clamp(ivec2(floor(p + 0.5)), ivec2(0), ivec2(pc.fw - 1, pc.fh - 1));
     const V3Map mp = v3MapUnpack(ax[mapOff(dir) + pi.y * pc.fw + pi.x]);
@@ -104,6 +125,9 @@ void main() {
     vec3 a, b;
     hyp(0, t, vec2(m), f, gA, a);
     hyp(1, 1.0 - t, vec2(m), f, gB, b);
+#if defined(V4)
+    float v4Keep = 1.0;   // the cross-fade below leaves no motion, so no blur either
+#endif
     {   // (task 103) a true scene cut with the cut decision off (v3SceneCut = 0, the default): a failed estimate (f) between two frames whose histograms are
         // unrelated (D far above anything motion gives: fast real pans reach 0.8) becomes a plain time blend of the two frames (zero vectors, no occlusion,
         // hole or smear): one cross-faded frame instead of a mosaic of garbage vectors, and never a held real frame. A ramp in D and f, uniform per pair.
@@ -111,6 +135,9 @@ void main() {
         if (xf > 0.0) {
             gA *= 1.0 - xf; gB *= 1.0 - xf;
             a *= 1.0 - xf; b *= 1.0 - xf;
+#if defined(V4)
+            v4Keep = 1.0 - xf;
+#endif
         }
     }
     // (task 109) a vector that is not finite or lies beyond the half-float range of the record (NaN, inf; |v| >= 60000 flow px) is no motion at all: it
@@ -123,10 +150,32 @@ void main() {
         if (length(gA) > diag) { gA = vec2(0.0); a = vec3(0.0, 1.0, 0.0); }
         if (length(gB) > diag) { gB = vec2(0.0); b = vec3(0.0, 1.0, 0.0); }
     }
+#if defined(V4)
+    // V4's blur vector: the position error of the two places the colour comes from, mixed by how much each hypothesis can be used, along its long axis.
+    // 4 t (1 - t): next to a real frame the position error is small.
+    vec2 bv = vec2(0.0);
+    {
+        const ivec2 mx = ivec2(pc.fw - 1, pc.fh - 1);
+        const ivec2 pa = clamp(ivec2(floor(v4Src[0] + 0.5)), ivec2(0), mx), pb = clamp(ivec2(floor(v4Src[1] + 0.5)), ivec2(0), mx);
+        const V4El ea = v4El(vb[v4ElI(0, pa.y * pc.fw + pa.x)]), eb = v4El(vb[v4ElI(1, pb.y * pc.fw + pb.x)]);
+        const float wa = max((1.0 - a.y) * (1.0 - 0.5 * a.z), 1e-3), wb = max((1.0 - b.y) * (1.0 - 0.5 * b.z), 1e-3);
+        const float norm = 1.0 / (wa + wb);
+        vec2 ev, axis;
+        v4Eig(norm * (wa * v4ElCov(ea, 8.0) + wb * v4ElCov(eb, 8.0)), ev, axis);
+        const float len = min(V4_BLUR_MAX, V4_BLUR_SD * sqrt(ev.x) * float(pc.fscale)) * (4.0 * t * (1.0 - t)) * smoothstep(V4_BLUR_VIS0, V4_BLUR_VIS1, norm * (wa * ea.vis + wb * eb.vis)) * v4Keep;
+        if (len >= 0.5) bv = axis * len;
+    }
+    const vec2 bq = bv * (1.0 / 16.0) + 0.5;
+#endif
     const int N = pc.fw * pc.fh;
     const int o = pc.fdOff + 8 * N + int(gz) * 4 * N + 4 * (m.y * pc.fw + m.x);
     fl[o] = uintBitsToFloat(packHalf2x16(gA));
     fl[o + 1] = uintBitsToFloat(packHalf2x16(gB));
+#if defined(V4)
+    fl[o + 2] = uintBitsToFloat(packUnorm4x8(vec4(a, bq.x)));
+    fl[o + 3] = uintBitsToFloat(packUnorm4x8(vec4(b, bq.y)));
+#else
     fl[o + 2] = uintBitsToFloat(packUnorm4x8(vec4(a, 0.0)));
     fl[o + 3] = uintBitsToFloat(packUnorm4x8(vec4(b, 0.0)));
+#endif
 }
