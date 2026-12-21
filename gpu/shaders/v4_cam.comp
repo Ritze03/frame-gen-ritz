@@ -1,8 +1,166 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// MotionVersion::V4 (gpu/V4.md): stub, not built yet
+// MotionVersion::V4, one robust affine motion of the whole frame per direction (gpu/V4.md section 4), from the areas of the tree of level pc.lvl (ND, slot
+// lvl & 1). Dispatch: 1 x 1 x 2 (z = direction), 256 threads. Reads ND, the state words. Writes this estimate's camera K_CUR + 8 dir and, for dir 0, V3's
+// camera words G_AFF, G_VALID, G_DOM 0..1, G_CAM_TRANS in V3B_AUX. An invalid fit writes nothing: the coarser level's stays.
 #include "common.glsl"
 #include "v3_common.glsl"
 #include "v4_common.glsl"
-layout(local_size_x = 8, local_size_y = 8) in;
-void main() {}
+#include "v4_solve.glsl"
+layout(local_size_x = 256) in;
+
+shared vec4 sP[256];              // per point: X, v
+shared vec4 sW[256];              // information L' (xx, xy, yy), weight w
+shared float part[32 * V4_EV];    // partial sums: first of the hypotheses' scores (256), then of the fits' evidence
+shared float tot[V4_EV];
+shared float sth[6];              // the model: G_AFF form over X = (x - c) / c
+shared int sBest;
+
+// the points: the areas of class k at every s-th column and row, n of them
+int k, s, nx, n;
+V4Lv L;
+V4O o;
+ivec2 area(int i) { return ivec2(i % nx, i / nx) * s; }
+int rec(int i) {
+    const ivec2 a = area(i);
+    return v4Nd(o, pc.lvl & 1, int(gl_WorkGroupID.z), v4NodeOff(L, k) + a.y * v4NodeGrid(L, k).x + a.x);
+}
+
+// hypothesis h: 0 = the coarser level's camera, 1 = the last pair's (dir 1: negated), 2..63 = motion and linear part of points spread evenly over the list.
+// own: it has a point of its own, Xh. false: there is no such hypothesis.
+bool hyp(int h, out float th[6], out vec2 Xh, out bool own) {
+    const int dir = int(gl_WorkGroupID.z);
+    const vec2 c = vec2(pc.cx, pc.cy);
+    Xh = vec2(0.0);
+    own = h >= 2;
+    for (int i = 0; i < 6; i++) th[i] = 0.0;
+    if (h < 2) {
+        const int w = h == 0 ? K_CUR + 8 * dir : K_CAM + 8 * int(vb[K_SLOT]);
+        if (vb[w] == 0u || (h == 1 && vb[K_OK] == 0u)) return false;
+        const float sg = h == 1 && dir == 1 ? -1.0 : 1.0;   // (the small shift between the two grids is ignored)
+        for (int i = 0; i < 6; i++) th[i] = sg * uintBitsToFloat(vb[w + 1 + i]);
+        return true;
+    }
+    const int i = (h - 2) * n / 62;
+    if (sW[i].w <= 0.0) return false;
+    const V4Fit f = v4GetFit(rec(i));
+    Xh = sP[i].xy;
+    const vec4 A = f.A * c.xyxy;
+    th[0] = f.v.x - A.x * Xh.x - A.y * Xh.y; th[1] = A.x; th[2] = A.y;
+    th[3] = f.v.y - A.z * Xh.x - A.w * Xh.y; th[4] = A.z; th[5] = A.w;
+    return true;
+}
+
+// point i's squared distance to the model, in its own error bars
+float misfit(int i, const float th[6]) {
+    const vec3 X = vec3(1.0, sP[i].xy);
+    const vec2 r = sP[i].zw - vec2(dot(vec3(th[0], th[1], th[2]), X), dot(vec3(th[3], th[4], th[5]), X));
+    return max(v4Quad(sW[i].xyz, r), 0.0);
+}
+
+void main() {
+    const int tid = int(gl_LocalInvocationIndex), dir = int(gl_WorkGroupID.z);
+    const vec2 c = vec2(pc.cx, pc.cy);
+    const float sc = float(1 << pc.lvl);
+    L = v4Lv(pc.lvl);
+    o = v4Offsets();
+    ivec2 g = v4NodeGrid(L, 2);
+    k = 2;
+    if (g.x * g.y < 64) { k = 1; g = v4NodeGrid(L, 1); }
+    for (s = 1; ((g.x + s - 1) / s) * ((g.y + s - 1) / s) > 256; s++) {}
+    nx = (g.x + s - 1) / s;
+    n = nx * ((g.y + s - 1) / s);
+
+    // ---- the points
+    sP[tid] = vec4(0.0);
+    sW[tid] = vec4(0.0);
+    if (tid < n) {
+        const V4Fit f = v4GetFit(rec(tid));
+        sP[tid] = vec4((v4NodeC(pc.lvl, k, vec2(area(tid))) - c) / c, f.v);
+        sW[tid] = vec4(v4Inv(f.S + v4Iso(0.25 * sc * sc)), clamp(0.25 * f.n, 0.0, 1.0));
+    }
+    barrier();
+
+    // ---- 64 hypotheses, 4 threads each
+    float th[6];
+    vec2 Xh;
+    bool own;
+    float score = 0.0;
+    const bool is = hyp(tid >> 2, th, Xh, own);
+    if (is)
+        for (int i = tid & 3; i < n; i += 4) {
+            if (sW[i].w <= 0.0) continue;
+            float M2 = misfit(i, th);
+            if (own) {
+                const vec2 d = (sP[i].xy - Xh) * c * (0.03 / sc);
+                M2 /= 1.0 + dot(d, d);
+            }
+            score += sW[i].w / (1.0 + 0.25 * M2);
+        }
+    part[tid] = is ? score : -1.0;
+    barrier();
+    if (tid == 0) {
+        float best = -0.5;
+        sBest = -1;
+        for (int h = 0; h < 64; h++) {
+            const float v = part[4 * h] + part[4 * h + 1] + part[4 * h + 2] + part[4 * h + 3];
+            if (v > best) { best = v; sBest = h; }
+        }
+    }
+    barrier();
+    hyp(max(sBest, 0), th, Xh, own);   // (none at all: whatever this is, the fit fails the weight test below)
+    for (int i = 0; i < 6; i++) sth[i] = th[i];   // (every thread computes the same model; one writes it)
+    barrier();
+
+    // ---- three rounds of re-weighted least squares: 32 threads sum 8 points each, 26 sum the parts, one solves
+    for (int round_ = 0; round_ < 3; round_++) {
+        for (int i = 0; i < 6; i++) th[i] = sth[i];
+        if (tid < 32) {
+            float e[V4_EV];
+            for (int i = 0; i < V4_EV; i++) e[i] = 0.0;
+            for (int i = tid; i < 256; i += 32) {
+                const float u = sW[i].w / (1.0 + misfit(i, th) / (round_ == 0 ? 9.0 : 4.0));
+                if (u > 0.0) v4EvPoint(e, sP[i].xy, sP[i].zw, u * sW[i].xyz, u);
+            }
+            for (int i = 0; i < V4_EV; i++) part[tid * V4_EV + i] = e[i];
+        }
+        barrier();
+        if (tid < V4_EV) {
+            float v = 0.0;
+            for (int j = 0; j < 32; j++) v += part[j * V4_EV + tid];
+            tot[tid] = v;
+        }
+        barrier();
+        if (tid == 0) {
+            float e[V4_EV];
+            for (int i = 0; i < V4_EV; i++) e[i] = tot[i];
+            const V4Fit f = v4SolveArea(e, vec2(0.0), c, vec2(0.0), vec4(0.0), 0.05, th);
+            for (int i = 0; i < 6; i++) sth[i] = th[i];
+            if (round_ == 2) {
+                float sw = 0.0, in_ = 0.0;
+                for (int i = 0; i < n; i++) {
+                    sw += sW[i].w;
+                    if (misfit(i, th) < 9.0) in_ += sW[i].w;
+                }
+                const float var = 0.5 * (f.S.x + f.S.z), lim = float(max(pc.fw, pc.fh));
+                bool ok = sw >= 4.0 && in_ >= 0.4 * sw && !isnan(var) && !isinf(var);
+                for (int i = 0; i < 6; i++) ok = ok && !isnan(th[i]) && !isinf(th[i]);
+                ok = ok && abs(th[0]) + abs(th[1]) + abs(th[2]) < lim && abs(th[3]) + abs(th[4]) + abs(th[5]) < lim;
+                if (ok) {
+                    const int w = K_CUR + 8 * dir;
+                    vb[w] = 1u;
+                    for (int i = 0; i < 6; i++) vb[w + 1 + i] = floatBitsToUint(th[i]);
+                    vb[w + 7] = floatBitsToUint(var);
+                    if (dir == 0) {   // V3's words, as v3_stats.comp leaves them: the affine model, valid as such and as one dominant motion (bits 8 and 0)
+                        const int gs = gOff();
+                        for (int i = 0; i < 6; i++) ax[gs + G_AFF + i] = floatBitsToUint(th[i]);
+                        ax[gs + G_VALID] = 257u;
+                        ax[gs + G_DOM] = ax[gs + G_CAM_TRANS] = floatBitsToUint(th[0]);
+                        ax[gs + G_DOM + 1] = ax[gs + G_CAM_TRANS + 1] = floatBitsToUint(th[3]);
+                    }
+                }
+            }
+        }
+        barrier();
+    }
+}
