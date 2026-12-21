@@ -399,10 +399,13 @@ void main() {
             gB *= fsc;
             const vec2 xp = vec2(p);
 #if defined(V4)
-            // the blur vector: the records' are axes, so each takes the sign that agrees with the record of the largest weight
+            // the blur vector: the records' are axes, so each takes the sign that agrees with the one of the largest weight times squared length (a record
+            // without blur decodes to about (0.03, 0.03): its direction is chance)
             vec2 b = vec2(0.0);
             {
-                const int j0 = (fa.x > 0.5 ? 1 : 0) + (fa.y > 0.5 ? 2 : 0);
+                int j0 = 0;
+                for (int j = 1; j < 4; j++)
+                    if (bw[j] * dot(bj[j], bj[j]) > bw[j0] * dot(bj[j0], bj[j0])) j0 = j;
                 for (int j = 0; j < 4; j++) b += bw[j] * (dot(bj[j], bj[j0]) < 0.0 ? -bj[j] : bj[j]);
                 if (dot(b, b) < 0.25) b = vec2(0.0);   // below 0.5 px: none (a stored zero does not decode to exactly 0)
             }

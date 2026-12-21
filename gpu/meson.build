@@ -218,10 +218,7 @@ endif
 # CPU-only: the maths every MotionVersion::V4 pass shares (shaders/v4_*.glsl compiled as C++ over glm: v4check_conv.py, v4check.cpp). Needs glm.
 glm = dependency('glm', required : false)
 if glm.found()
-  v4_headers = ['shaders/v4_common.glsl', 'shaders/v4_solve.glsl']   # (in this order)
-  if fs.exists('shaders/v4_fit.glsl')
-    v4_headers += 'shaders/v4_fit.glsl'
-  endif
+  v4_headers = ['shaders/v4_common.glsl', 'shaders/v4_solve.glsl', 'shaders/v4_fit.glsl']   # (in this order)
   v4check_gen = custom_target('v4check_gen', input : v4_headers, output : 'v4check_gen.inc', depend_files : 'v4check_conv.py',
     command : [python, '-I', files('v4check_conv.py'), '@OUTPUT@', '@INPUT@'])
   v4check = executable('v4check', 'v4check.cpp', v4check_gen, dependencies : glm, override_options : ['cpp_std=gnu++20', 'warning_level=0'], cpp_args : '-w')

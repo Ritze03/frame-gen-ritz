@@ -97,17 +97,19 @@ uint v4PackRaw(vec3 c) {   // Y (half float), Cb + 128, Cr + 128 (8 bits each), 
 vec3 v4Raw(uint w) { return vec3(unpackHalf2x16(w).x, float((w >> 16) & 255u) - 128.0, float(w >> 24) - 128.0); }
 
 struct V4Mo { vec2 v; vec3 L; float c; };   // one motion: vector, information, cost (block records) or trust (block results)
+// Stored as v.x, v.y, (a, c), (b, cost): L as its Cholesky factor, L = (a^2, a b, b^2 + c^2). Halves of L itself would make a straight edge's matrix indefinite.
 void v4PutMo(int i, V4Mo m) {
+    const float a = sqrt(max(m.L.x, 0.0)), z = max(m.L.z, 0.0), b = a > 1e-6 ? clamp(m.L.y / a, -sqrt(z), sqrt(z)) : 0.0;
     vb[i] = floatBitsToUint(m.v.x);
     vb[i + 1] = floatBitsToUint(m.v.y);
-    vb[i + 2] = packHalf2x16(m.L.xz);
-    vb[i + 3] = packHalf2x16(vec2(m.L.y, m.c));
+    vb[i + 2] = packHalf2x16(vec2(a, sqrt(max(z - b * b, 0.0))));
+    vb[i + 3] = packHalf2x16(vec2(b, m.c));
 }
 V4Mo v4GetMo(int i) {
     V4Mo m;
     m.v = vec2(uintBitsToFloat(vb[i]), uintBitsToFloat(vb[i + 1]));
     const vec2 a = unpackHalf2x16(vb[i + 2]), b = unpackHalf2x16(vb[i + 3]);
-    m.L = vec3(a.x, b.x, a.y);
+    m.L = vec3(a.x * a.x, a.x * b.x, b.x * b.x + a.y * a.y);
     m.c = b.y;
     return m;
 }
@@ -129,7 +131,11 @@ void v4Eig(vec3 m, out vec2 ev, out vec2 ax) {
     const float n = length(a);
     ax = n > 1e-9 ? a / n : vec2(1.0, 0.0);
 }
-vec3 v4CovOf(vec3 L) { return v4Inv(L + v4Iso(1.0 / 4096.0)); }   // covariance of an information matrix, at most (64 flow px)^2
+// covariance of an information matrix, at most (64 flow px)^2. The determinant term by term: that of a single edge (L.x L.z - L.y^2) is all rounding error
+vec3 v4CovOf(vec3 L) {
+    const float e = 1.0 / 4096.0;
+    return vec3(L.z + e, -L.y, L.x + e) / (max(L.x * L.z - L.y * L.y, 0.0) + e * (L.x + L.z) + e * e);
+}
 
 // ---- the error ellipse of a dense vector, one word: direction of its long axis, both standard deviations (2^-6 .. 2^6 flow px), and the visible error
 // (levels / 32): the brightness error the position error is expected to cause here

@@ -51,12 +51,6 @@ shared uint tm[NL * 144];  // per label, tile with a margin of 2: packHalf2x16(s
 shared vec4 col[144];      // source raw (Y, Cb, Cr) and detail
 shared vec2 grad[144];     // gradient of the source's Yh
 
-// covariance of a stored information matrix. The half-float rounding of a rank-1 matrix (a straight edge) can leave it indefinite, which v4CovOf cannot take.
-vec3 covOf(vec3 L) {
-    const float m = 0.999 * sqrt(max(L.x * L.z, 0.0));
-    return v4CovOf(vec3(L.x, clamp(L.y, -m, m), L.z));
-}
-
 bool farFromAll(vec2 v, float d, int n) {
     for (int i = 0; i < n; i++)
         if (length(v - lab[i].xy) < d) return false;
@@ -118,7 +112,7 @@ void main() {
             w = m.c < 1.0 ? unpackUnorm4x8(vb[bk + 13])[j - 1] : 0.0;
         }
         eV[lid] = vec4(m.v, w, 0.0);
-        eS[lid] = covOf(m.L);
+        eS[lid] = v4CovOf(m.L);
     }
     if (lid == 0) {
         const V4Fit t = v4Tree(o, pc.lvl, dir, xt);

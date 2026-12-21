@@ -39,8 +39,8 @@ def load(path):
     ew = np.frombuffer(raw, np.uint32, es * H, o).reshape(H, es)
     e = np.stack([(ew >> (8 * i)) & 255 for i in range(4)], -1).reshape(H, es * 4)[:, :W].astype(np.float32)
     ver = int(h[1])
-    algo = ("v1", "v2", "v2", "v3")[min(int(h[14]), 3)] if ver >= 5 else ("v2" if ver >= 2 else "v1")
-    if algo == "v3":   # MotionVersion::V3 (gpu/V3.md): the skeleton dumps the full F01 (prev -> curr, flow px); the other versions dump half vectors
+    algo = ("v1", "v2", "v2", "v3", "v4")[min(int(h[14]), 4)] if ver >= 5 else ("v2" if ver >= 2 else "v1")
+    if algo in ("v3", "v4"):   # MotionVersion::V3 and V4 (gpu/V3.md): both dump the full F01 (prev -> curr, flow px); the other versions dump half vectors
         block, pf = block / 2, pf / 2
     mode = ("quality", "performance")[min(int(h[15]), 1)] if ver >= 5 else None
     return dict(W=W, H=H, fw=fw, fh=fh, bw=bw, bh=bh, fscale=fscale, block=block, pf=pf, e=e,
