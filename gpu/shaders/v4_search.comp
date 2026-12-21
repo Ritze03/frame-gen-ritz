@@ -1,8 +1,121 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// MotionVersion::V4 (gpu/V4.md): stub, not built yet
+// MotionVersion::V4 (gpu/V4.md section 3): the block search of the levels T - 2 .. 1. One group of 256 threads per tile of 4x4 blocks and direction,
+// dispatch ceil(gw / 4) x ceil(gh / 4) x 2; pc.iter = the range R (2; 1 at level 1). For each start of v4_starts.glsl the window bends with the start's
+// linear part: every cell of 4x4 texels has its own whole-texel start. Reads the texture codes (and what v4_starts reads); writes words 0..11 of the block
+// records: up to 3 motions per block.
 #include "common.glsl"
 #include "v3_common.glsl"
 #include "v4_common.glsl"
-layout(local_size_x = 8, local_size_y = 8) in;
-void main() {}
+#include "v4_fit.glsl"
+#include "v4_starts.glsl"
+layout(local_size_x = 256) in;   // 252 = 36 cells x 7 work; all 256 take every barrier
+
+shared uint tg[2304];   // the 576 source codes first, then per start 36 target windows of (4 + 2R)^2
+shared uint cs[900];    // cell sums: 36 x (2R + 1)^2, bits | count << 16
+shared uint bs[400];    // block sums: 16 x (2R + 1)^2
+
+// the start's motion (texels) at cell c of 6x6, whose centre is 4 c - 10 texels from the tile's; precise: the loader and the fit must round it alike
+vec2 cellV(vec2 V0, vec4 A, ivec2 c) {
+    precise vec2 e = V0 + v4Lin(A, vec2(4 * c - 10));
+    return e;
+}
+
+void main() {
+    const int li = int(gl_LocalInvocationIndex), l = pc.lvl;
+    const int dir = int(gl_WorkGroupID.z);
+    const ivec2 tile = ivec2(gl_WorkGroupID.xy);
+    const V4O o = v4Offsets();
+    const V4Lv L = v4Lv(l);
+    const int R = pc.iter, nx = 2 * R + 1, nOff = nx * nx, ww = 4 + 2 * R, win = ww * ww;
+    const float tx = float(1 << l);
+    const ivec2 org = tile * 16 - 4;   // the 24x24 source texels: the tile and a margin of one cell
+    v4PickStarts(o, dir, tile, 4, float(R) - 0.25);
+    const int nS = int(stN);
+
+    for (int i = li; i < 576; i += 256) {
+        const ivec2 p = org + ivec2(i % 24, i / 24);
+        tg[i] = all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, ivec2(L.w, L.h))) ? vb[o.cd + v4Tex(L, dir, p)] : V4_INV;
+    }
+    barrier();
+    // a thread keeps the 16 source codes of one cell and owns the offsets i with i % 7 = li / 36
+    const int cell = li % 36;
+    uvec4 s[4];
+    for (int r = 0; r < 4; r++) {
+        const int a = ((cell / 6) * 4 + r) * 24 + (cell % 6) * 4;
+        s[r] = uvec4(tg[a], tg[a + 1], tg[a + 2], tg[a + 3]);
+    }
+    barrier();
+
+    V4Mo res[4];
+    for (int k = 0; k < 4; k++) res[k] = V4Mo(vec2(0.0), vec3(0.0), 1.0);
+    for (int k = 0; k < nS; k++) {
+        const vec2 V0 = stV[k] / tx;
+        const vec4 A = stA[k];
+        for (int i = li; i < 36 * win; i += 256) {
+            const ivec2 c = ivec2((i / win) % 6, (i / win) / 6);
+            const ivec2 p = org + 4 * c + ivec2(roundEven(cellV(V0, A, c))) - R + ivec2((i % win) % ww, (i % win) / ww);
+            tg[i] = all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, ivec2(L.w, L.h))) ? vb[o.cd + v4Tex(L, 1 - dir, p)] : V4_INV;
+        }
+        barrier();
+        if (li < 252)
+            for (int i = li / 36; i < nOff; i += 7) {
+                const int base = cell * win + (i / nx) * ww + i % nx;
+                uvec4 sum = uvec4(0u);
+                for (int r = 0; r < 4; r++) {
+                    const int t = base + r * ww;
+                    sum += v4Ham(s[r], uvec4(tg[t], tg[t + 1], tg[t + 2], tg[t + 3]));
+                }
+                cs[cell * nOff + i] = sum.x + sum.y + sum.z + sum.w;
+            }
+        barrier();
+        for (int i = li; i < 16 * nOff; i += 256) {   // block b = the 3x3 cells from (b % 4, b / 4), weights 1-2-1 x 1-2-1
+            const int b = i / nOff, first = (b >> 2) * 6 + (b & 3);
+            uint sum = 0u;
+            for (int y = 0; y < 3; y++)
+                for (int x = 0; x < 3; x++)
+                    sum += cs[(first + 6 * y + x) * nOff + i % nOff] * uint((2 - abs(x - 1)) * (2 - abs(y - 1)));
+            bs[i] = sum;
+        }
+        barrier();
+        if (li < 16) {
+            const ivec2 b = ivec2(li & 3, li >> 2);
+            const int at = li * nOff;
+            float cb = 2.0, key = 3.0;
+            ivec2 off = ivec2(0);
+            for (int i = 0; i < nOff; i++) {
+                const ivec2 q = ivec2(i % nx, i / nx) - R;
+                const float c = v4Cost(bs[at + i]), t = c + 1e-4 * float(abs(q.x) + abs(q.y));   // (a flat block stays at its start)
+                if (t < key) { key = t; cb = c; off = q; }
+            }
+            const ivec2 co = clamp(off, ivec2(1 - R), ivec2(R - 1));   // the patch must lie inside the range
+            float c[9];
+            for (int i = 0; i < 9; i++) {
+                const ivec2 q = co + R + ivec2(i % 3, i / 3) - 1;
+                c[i] = v4Cost(bs[at + q.y * nx + q.x]);
+            }
+            vec2 err = vec2(0.0);   // what rounding the cells' starts added to the tested motions, weighted as the cells are
+            for (int i = 0; i < 9; i++) {
+                const ivec2 q = ivec2(i % 3, i / 3);
+                const vec2 e = cellV(V0, A, b + q);
+                err += (roundEven(e) - e) * float((2 - abs(q.x - 1)) * (2 - abs(q.y - 1)));
+            }
+            const vec2 centre = V0 + v4Lin(A, vec2(4 * b - 6)) + err * (1.0 / 16.0) + vec2(co);
+            res[k] = v4FitPatch(c, cb, centre, R == 1 || co != off ? float(R) + 0.5 : 0.75, tx);
+        }
+    }
+
+    const ivec2 blk = tile * 4 + ivec2(li & 3, li >> 2);
+    if (li >= 16 || blk.x >= L.gw || blk.y >= L.gh) return;
+    const int bk = v4Bk(o, L, dir, blk);
+    for (int n = 0; n < 3; n++) {   // the best 3, none within half a texel of a better one
+        int best = 0;
+        for (int i = 1; i < 4; i++)
+            if (res[i].c < res[best].c) best = i;
+        const V4Mo m = res[best].c < 1.0 ? res[best] : V4Mo(vec2(0.0), vec3(0.0), 1.0);
+        if (m.c < 1.0)
+            for (int i = 0; i < 4; i++)
+                if (all(lessThan(abs(res[i].v - m.v), vec2(0.5 * tx)))) res[i].c = 1.0;
+        v4PutMo(bk + 4 * n, m);
+    }
+}
