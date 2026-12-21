@@ -29,12 +29,13 @@ void main() {
     float d = 0.0;
     for (int i = 0; i < 256; i++) d += part[i];
     d /= float(max(N, 1));
-    if (vb[K_NEW] != 0u) {   // v4_keep wrote the other slot: read that one from now on (whether or not the memory may be used)
-        vb[K_SLOT] = 1u - vb[K_SLOT];
-        vb[K_NEW] = 0u;
-    }
+    // v4_keep wrote the other slot: read that one from now on (whether or not the memory may be used). & 1: a buffer whose clear was recorded but never run
+    // holds anything, and the slot is an index
+    vb[K_SLOT] = (vb[K_NEW] != 0u ? 1u - vb[K_SLOT] : vb[K_SLOT]) & 1u;
+    vb[K_NEW] = 0u;
     vb[K_DIFF] = floatBitsToUint(d);
     vb[K_OK] = uint((pc.mode & V4M_MEM) != 0 && vb[K_HAVE] != 0u && d < V4_SAME);
     vb[K_CUR] = 0u;
     vb[K_CUR + 8] = 0u;
+    for (int i = 0; i < 6; i++) vb[K_DCAM + i] = 0u;
 }

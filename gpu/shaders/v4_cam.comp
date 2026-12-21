@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
 // MotionVersion::V4, one robust affine motion of the whole frame per direction (gpu/V4.md section 4), from the areas of the tree of level pc.lvl (ND, slot
 // lvl & 1). Dispatch: 1 x 1 x 2 (z = direction), 256 threads. Reads ND, the state words. Writes this estimate's camera K_CUR + 8 dir and, for dir 0, V3's
 // camera words G_AFF, G_VALID, G_DOM 0..1, G_CAM_TRANS in V3B_AUX. An invalid fit writes nothing: the coarser level's stays.
@@ -13,7 +14,8 @@ shared vec4 sP[256];              // per point: X, v
 shared vec4 sW[256];              // information L' (xx, xy, yy), weight w
 shared float part[32 * V4_EV];    // partial sums: first of the hypotheses' scores (256), then of the fits' evidence
 shared float tot[V4_EV];
-shared float sth[6];              // the model: G_AFF form over X = (x - c) / c
+shared float sth[7];              // the model: G_AFF form over X = (x - c) / c; [6]: its variance
+shared uint top1, cnt[2];         // the best hypothesis: score << 8 | 63 - h; the points' weight and the part of it that fits (1 / 256)
 
 // the points: the areas of class k at every s-th column and row, n of them
 int k, s, nx, n;
@@ -50,11 +52,11 @@ bool hyp(int h, out float th[6], out vec2 Xh, out bool own) {
     return true;
 }
 
-// point i's squared distance to the model, in its own error bars
-float misfit(int i, const float th[6]) {
-    const vec3 X = vec3(1.0, sP[i].xy);
-    const vec2 r = sP[i].zw - vec2(dot(vec3(th[0], th[1], th[2]), X), dot(vec3(th[3], th[4], th[5]), X));
-    return max(v4Quad(sW[i].xyz, r), 0.0);
+// a point's squared distance to the model, in its own error bars
+float misfit(vec4 P, vec3 Li, const float th[6]) {
+    const vec3 X = vec3(1.0, P.xy);
+    const vec2 r = P.zw - vec2(dot(vec3(th[0], th[1], th[2]), X), dot(vec3(th[3], th[4], th[5]), X));
+    return max(v4Quad(Li, r), 0.0);
 }
 
 void main() {
@@ -86,28 +88,23 @@ void main() {
     bool own;
     float score = 0.0;
     const bool is = hyp(tid >> 2, th, Xh, own);
+    if (tid < 6) sth[tid] = 0.0;
+    if (tid == 0) { top1 = 0u; cnt[0] = 0u; cnt[1] = 0u; }
     if (is)
-        for (int i = tid & 3; i < n; i += 4) {
-            if (sW[i].w <= 0.0) continue;
-            float M2 = misfit(i, th);
-            if (own) {
-                const vec2 d = (sP[i].xy - Xh) * c * (0.03 / sc);
-                M2 /= 1.0 + dot(d, d);
+        for (int i0 = tid & 3; i0 < n; i0 += 16)
+            [[unroll]] for (int u = 0; u < 16; u += 4) {   // (i0 + 12 < 256; a point past n has weight 0)
+                const vec4 P = sP[i0 + u], W = sW[i0 + u];
+                const vec2 d = (P.xy - Xh) * c * (0.03 / sc);
+                score += W.w / (1.0 + 0.25 * misfit(P, W.xyz, th) / (own ? 1.0 + dot(d, d) : 1.0));
             }
-            score += sW[i].w / (1.0 + 0.25 * M2);
-        }
     part[tid] = is ? score : -1.0;
     barrier();
-    if (tid == 0) {
-        float best = -0.5;
-        int hb = 0;
-        for (int h = 0; h < 64; h++) {
-            const float v = part[4 * h] + part[4 * h + 1] + part[4 * h + 2] + part[4 * h + 3];
-            if (v > best) { best = v; hb = h; }
-        }
-        hyp(hb, th, Xh, own);   // (none at all: whatever this is, the fit fails the weight test below)
+    const float all4 = part[tid & ~3] + part[tid | 1] + part[tid | 2] + part[tid | 3];
+    const uint key = (tid & 3) == 0 && all4 > 0.0 ? (uint(all4 * 32768.0) << 8) | uint(63 - (tid >> 2)) : 0u;
+    if (key != 0u) atomicMax(top1, key);
+    barrier();
+    if (key != 0u && key == top1)   // (none at all: the model stays zero and the fit fails the weight test below)
         for (int i = 0; i < 6; i++) sth[i] = th[i];
-    }
     barrier();
 
     // ---- three rounds of re-weighted least squares: 32 threads sum 8 points each, 26 sum the parts, one solves
@@ -116,9 +113,10 @@ void main() {
         if (tid < 32) {
             float e[V4_EV];
             for (int i = 0; i < V4_EV; i++) e[i] = 0.0;
-            for (int i = tid; i < 256; i += 32) {
-                const float u = sW[i].w / (1.0 + misfit(i, th) / (round_ == 0 ? 9.0 : 4.0));
-                if (u > 0.0) v4EvPoint(e, sP[i].xy, sP[i].zw, u * sW[i].xyz, u);
+            [[unroll]] for (int i = 0; i < 8; i++) {
+                const vec4 P = sP[tid + 32 * i], W = sW[tid + 32 * i];
+                const float u = W.w / (1.0 + misfit(P, W.xyz, th) / (round_ == 0 ? 9.0 : 4.0));
+                v4EvPoint(e, P.xy, P.zw, u * W.xyz, u);
             }
             for (int i = 0; i < V4_EV; i++) part[tid * V4_EV + i] = e[i];
         }
@@ -134,31 +132,39 @@ void main() {
             for (int i = 0; i < V4_EV; i++) e[i] = tot[i];
             const V4Fit f = v4SolveArea(e, vec2(0.0), c, vec2(0.0), vec4(0.0), 0.05, th);
             for (int i = 0; i < 6; i++) sth[i] = th[i];
-            if (round_ == 2) {
-                float sw = 0.0, in_ = 0.0;
-                for (int i = 0; i < n; i++) {
-                    sw += sW[i].w;
-                    if (misfit(i, th) < 9.0) in_ += sW[i].w;
-                }
-                const float var = 0.5 * (f.S.x + f.S.z), lim = float(max(pc.fw, pc.fh));
-                bool ok = sw >= 4.0 && in_ >= 0.4 * sw && !isnan(var) && !isinf(var);
-                for (int i = 0; i < 6; i++) ok = ok && !isnan(th[i]) && !isinf(th[i]);
-                ok = ok && abs(th[0]) + abs(th[1]) + abs(th[2]) < lim && abs(th[3]) + abs(th[4]) + abs(th[5]) < lim;
-                if (ok) {
-                    const int w = K_CUR + 8 * dir;
-                    vb[w] = 1u;
-                    for (int i = 0; i < 6; i++) vb[w + 1 + i] = floatBitsToUint(th[i]);
-                    vb[w + 7] = floatBitsToUint(var);
-                    if (dir == 0) {   // V3's words, as v3_stats.comp leaves them: the affine model, valid as such and as one dominant motion (bits 8 and 0)
-                        const int gs = gOff();
-                        for (int i = 0; i < 6; i++) ax[gs + G_AFF + i] = floatBitsToUint(th[i]);
-                        ax[gs + G_VALID] = 257u;
-                        ax[gs + G_DOM] = ax[gs + G_CAM_TRANS] = floatBitsToUint(th[0]);
-                        ax[gs + G_DOM + 1] = ax[gs + G_CAM_TRANS + 1] = floatBitsToUint(th[3]);
-                    }
-                }
-            }
+            sth[6] = 0.5 * (f.S.x + f.S.z);
         }
         barrier();
+    }
+
+    // ---- is it the camera? enough points, most of them on it, sane numbers
+    for (int i = 0; i < 6; i++) th[i] = sth[i];
+    {
+        const vec4 P = sP[tid], W = sW[tid];
+        const uint q = uint(W.w * 256.0 + 0.5);
+        atomicAdd(cnt[0], q);
+        if (misfit(P, W.xyz, th) < 9.0) atomicAdd(cnt[1], q);
+    }
+    barrier();
+    if (tid != 0) return;
+    const float var = sth[6], lim = float(max(pc.fw, pc.fh));
+    bool ok = cnt[0] >= 1024u && float(cnt[1]) >= 0.4 * float(cnt[0]) && !isnan(var) && !isinf(var);
+    for (int i = 0; i < 6; i++) ok = ok && !isnan(th[i]) && !isinf(th[i]);
+    ok = ok && abs(th[0]) + abs(th[1]) + abs(th[2]) < lim && abs(th[3]) + abs(th[4]) + abs(th[5]) < lim;
+    if (!ok) return;
+    const int w = K_CUR + 8 * dir;
+    vb[w] = 1u;
+    for (int i = 0; i < 6; i++) vb[w + 1 + i] = floatBitsToUint(th[i]);
+    vb[w + 7] = floatBitsToUint(var);
+    if (dir == 0) {
+        const int kc = K_CAM + 8 * int(vb[K_SLOT]);   // what the memory's motions are off by: this camera minus the last one
+        const bool last = vb[K_OK] != 0u && vb[kc] != 0u;
+        for (int i = 0; i < 6; i++) vb[K_DCAM + i] = last ? floatBitsToUint(th[i] - uintBitsToFloat(vb[kc + 1 + i])) : 0u;
+        // V3's words, as v3_stats.comp leaves them: the affine model, valid as such and as one dominant motion (bits 8 and 0)
+        const int gs = gOff();
+        for (int i = 0; i < 6; i++) ax[gs + G_AFF + i] = floatBitsToUint(th[i]);
+        ax[gs + G_VALID] = 257u;
+        ax[gs + G_DOM] = ax[gs + G_CAM_TRANS] = floatBitsToUint(th[0]);
+        ax[gs + G_DOM + 1] = ax[gs + G_CAM_TRANS + 1] = floatBitsToUint(th[3]);
     }
 }

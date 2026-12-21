@@ -581,7 +581,7 @@ const float kV3HudK = 0.7f;
 const float kV3HudP[5] = {1.0f, 3.0f, 1.5f, 4.0f, 10.0f};
 enum V3Mode : int { V3M_GAUSS = 1, V3M_DETAIL = 2, V3M_DUMP = 8, V3M_BLEND_SHIFT = 4 };   // (bits 4..7: Settings::v3Blend, <= kV3BlendMax <= 15)   // synth mode bits (shaders/v3_common.glsl)
 // pc.mode bits of MotionVersion::V4's estimate passes: a mirror of V4M_* in shaders/v4_common.glsl
-enum V4Mode : int { V4M_MEM = 2, V4M_TOP = 4, V4M_FINAL = 8, V4M_UP = 16 };
+enum V4Mode : int { V4M_MEM = 2, V4M_TOP = 4, V4M_FINAL = 8, V4M_UP = 16, V4M_STILL = 32 };
 // MotionVersion::Learned's duplicate test: FGR's own, proto/harness.py DUP_DIFF (and gpu/compare.py): a pair whose mean over the
 // pixels of the channel-mean |a - c| is at most this many 8-bit levels is a duplicate ("re-encoded duplicate frames differ by up to
 // ~0.5"). The net is skipped there and the field is zero (shaders/ml_dup.comp).
@@ -685,7 +685,8 @@ enum Pipe { P_LUMA, P_DOWN, P_MEDHIST, P_MEDHIST_WIDE, P_SEARCH, P_SEARCH_WIDE, 
             P_V3_ANCHOR, P_V3_GUARD,   // (task 104, Settings::v3Guard: created with the V2 estimate passes P_DOWN / P_V2_MEDHIST* / P_V2_SEARCH* / P_V2_REPICK / P_V2_CLEAN / P_V2_QFIELD in V3's group)
             P_V35_REG, P_V35_DENSE, P_V35_STATS, P_V35_RGN, P_V35_SEARCH,   // (Settings::v3Motion = 1, V3.5: created only while it is on, v35Ensure)
             // MotionVersion::V4 (gpu/V4.md): its own estimate passes, the -DV4=1 builds of V3's occlusion, fill, projection and synthesis
-            P_V4_PYR, P_V4_CODE, P_V4_CHECK, P_V4_COARSE, P_V4_SEARCH, P_V4_TREE, P_V4_CAM, P_V4_EDGE, P_V4_OCCL, P_V4_FILL, P_V4_KEEP, P_V4_PROJECT, P_V4_SYNTH, P_V4_SYNTH_B,
+            P_V4_PYR, P_V4_CODE, P_V4_CHECK, P_V4_COARSE, P_V4_SEARCH, P_V4_COARSE_TOP, P_V4_SEARCH_1,   // (the last two: v4_coarse with TOP = 1, v4_search with R = 1)
+            P_V4_TREE, P_V4_CAM, P_V4_EDGE, P_V4_OCCL, P_V4_FILL, P_V4_KEEP, P_V4_PROJECT, P_V4_SYNTH, P_V4_SYNTH_B,
             P_COUNT };
 // The match and conv pipelines exist per activation storage (half: Settings::learnedHalf, specialization constant ML_HALF); convs per
 // shape (0 = first, 14 -> w; 1 = hidden, w -> w; 2 = last, w -> 2) and, but the last, whole or split (one output group per
@@ -865,8 +866,8 @@ static V4Layout v4Layout(uint32_t W, uint32_t H, uint32_t flowScale) {
     }
     uint64_t Qn = 0;   // the tree's areas of the classes 1 .. 3 over level 1's block grid
     for (int k = 1; k <= 3; k++) Qn += (uint64_t)((L.gw[1] + (1 << k) - 1) >> k) * ((L.gh[1] + (1 << k) - 1) >> k);
-    // state, ellipses 2 N, memory 4 N, raw and codes 4 Qt, block records and results 40 Qb, tree areas 48 Qn, the kept luma of level T
-    L.words = 64 + 6 * (uint64_t)fw * fh + 4 * Qt + 40 * Qb + 48 * Qn + (uint64_t)L.w[L.T] * L.h[L.T];
+    // state, ellipses 2 N, memory 4 N, raw and codes 4 Qt, block records and results 40 Qb, tree areas 48 Qn, the kept luma of level T, the tree at level 1's block centres
+    L.words = 64 + 6 * (uint64_t)fw * fh + 4 * Qt + 40 * Qb + 48 * Qn + (uint64_t)L.w[L.T] * L.h[L.T] + 20 * (uint64_t)L.gw[1] * L.gh[1];
     return L;
 }
 
@@ -1968,6 +1969,10 @@ bool Interpolator::Impl::motionEnsure() {
         spv[P_V3_SYNTH_L] = {cs.v3SynthL, spec};
         spv[P_V3_SYNTH_B] = {cs.v3SynthB, spec};
     }
+    // V4: specialisation constant 0 = 1 is v4_coarse's TOP (level T) and v4_search's R (level 1); the plain pipelines take the defaults 0 and 2
+    const int32_t v4One = 1;
+    const VkSpecializationMapEntry v4Ent{0, 0, 4};
+    const VkSpecializationInfo v4Si{1, &v4Ent, sizeof v4One, &v4One};
     if (mv4()) {
         // V1's luma, the V3 passes V4 runs as they are (on its own buffers), and its own; V3's other passes only for setDebugV4 (v4Ensure)
         for (int i = P_DOWN; i <= P_LOOKUP; i++) spv[i].sp = Spv{};
@@ -1982,6 +1987,8 @@ bool Interpolator::Impl::motionEnsure() {
         spv[P_V4_CHECK].sp = SPV(v4_check);
         spv[P_V4_COARSE].sp = SPV(v4_coarse);
         spv[P_V4_SEARCH].sp = SPV(v4_search);
+        spv[P_V4_COARSE_TOP] = {SPV(v4_coarse), &v4Si};
+        spv[P_V4_SEARCH_1] = {SPV(v4_search), &v4Si};
         spv[P_V4_TREE].sp = SPV(v4_tree);
         spv[P_V4_CAM].sp = SPV(v4_cam);
         spv[P_V4_EDGE].sp = SPV(v4_edge);
@@ -2442,6 +2449,8 @@ bool Interpolator::setDebugV4(uint32_t off) {
     const uint32_t old = m->v4Off;
     m->v4Off = off;
     if (m->mo[(int)MotionVersion::V4].live && !m->v4Ensure()) { m->v4Off = old; return false; }
+    // bit 0 swaps the pass that writes the error ellipses: V4's buffers start again (zeroed by the next estimate), so that no stale ellipse is read
+    if ((old ^ off) & 1) m->mo[(int)MotionVersion::V4].v3Fresh = true;
     return true;
 }
 
@@ -2735,7 +2744,6 @@ void recordV4Estimate(Rec& r) {
     v.n = L.T;
     const int pt = I.set.flowScale == 4 ? 4 : 8;
     r.runV3(P_V3_PLANES, v3, divUp(V.fw, pt), divUp(V.fh, pt));
-    r.runV3(P_V3_HIST, v3, divUp(V.fw, 16), divUp(V.fh, 16));
     r.cbar();
     r.runV3(P_V4_PYR, v, divUp(L.w[1], 16), divUp(L.h[1], 16), 2);   // levels 1 .. 5
     if (L.T > 5) {
@@ -2744,9 +2752,6 @@ void recordV4Estimate(Rec& r) {
         p.lvl = 5;
         r.runV3(P_V4_PYR, p, divUp(L.w[6], 16), divUp(L.h[6], 16), 2);
     }
-    V3PC f = v3;   // the features of level 0, as V3 records them
-    f.mode = 1; f.lw = V.w[0]; f.lh = V.h[0];
-    r.runV3(P_V3_PYR, f, divUp(V.w[0], 16), divUp(V.h[0], 16), 2);
     r.cbar();
     r.stamp("v4 pyramid");
     for (int l = 1; l <= L.T; l++) {
@@ -2766,15 +2771,18 @@ void recordV4Estimate(Rec& r) {
         const int top = l == L.T ? V4M_TOP : 0;
         const bool up = l > 1 || L.T == 1;
         if (l >= L.T - 1) {
-            s.mode = top;
-            r.runV3(P_V4_COARSE, s, divUp(L.gw[l], 2), divUp(L.gh[l], 2), 2);
+            r.runV3(l == L.T ? P_V4_COARSE_TOP : P_V4_COARSE, s, divUp(L.gw[l], 2), divUp(L.gh[l], 2), 2);
         } else {
-            s.iter = l == 1 ? 1 : 2;   // the search range R
-            r.runV3(P_V4_SEARCH, s, divUp(L.gw[l], 4), divUp(L.gh[l], 4), 2);
+            r.runV3(l == 1 ? P_V4_SEARCH_1 : P_V4_SEARCH, s, divUp(L.gw[l], 4), divUp(L.gh[l], 4), 2);
+        }
+        if (l == L.T) {   // beside the first search, which leaves most of the GPU idle: V3's histograms and level-0 features (nothing before v4_edge reads either)
+            r.runV3(P_V3_HIST, v3, divUp(V.fw, 16), divUp(V.fh, 16));
+            V3PC f = v3;   // the features of level 0, as V3 records them
+            f.mode = 1; f.lw = V.w[0]; f.lh = V.h[0];
+            r.runV3(P_V3_PYR, f, divUp(V.w[0], 16), divUp(V.h[0], 16), 2);
         }
         r.cbar();
-        s.iter = 0;
-        s.mode = top | (l == 1 ? V4M_FINAL : 0) | (up ? V4M_UP : 0);
+        s.mode = top | (l == 1 ? V4M_FINAL : 0) | (up ? V4M_UP : 0) | (l == 1 && !I.set.v2StaticMask ? V4M_STILL : 0);
         r.runV3(P_V4_TREE, s, divUp(L.gw[l], 8), divUp(L.gh[l], 8), 2);
         r.cbar();
         if (up) {
@@ -2787,9 +2795,7 @@ void recordV4Estimate(Rec& r) {
     if (I.v4Off & 1) {
         r.runV3(P_V35_DENSE, v3, divUp(V.fw + 4, 8), divUp(V.fh + 4, 8), 2);   // as V3.5 dispatches it
     } else {
-        V3PC e = v;
-        e.lvl = std::min(L.T, 2);   // the tree level the pass asks
-        r.runV3(P_V4_EDGE, e, divUp(V.fw, 8), divUp(V.fh, 8), 2);
+        r.runV3(P_V4_EDGE, v, divUp(V.fw, 8), divUp(V.fh, 8), 2);
     }
     r.cbar();
     r.stamp("v4 edges");

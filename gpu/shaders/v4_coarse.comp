@@ -1,7 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
 // MotionVersion::V4 (gpu/V4.md section 3): the block search of the two coarsest levels, T and T - 1. One group of 256 threads per tile of 2x2 blocks and
-// direction, dispatch ceil(gw / 2) x ceil(gh / 2) x 2. At T (V4M_TOP) every motion up to (16, 12) texels around zero, else up to 4 texels around the
+// direction, dispatch ceil(gw / 2) x ceil(gh / 2) x 2. At T (TOP = 1) every motion up to (16, 12) texels around zero, else up to 4 texels around the
 // starts of v4_starts.glsl. Reads the texture codes (and what v4_starts reads); writes words 0..11 of the block records: up to 3 motions per block.
 #include "common.glsl"
 #include "v3_common.glsl"
@@ -9,17 +10,27 @@
 #include "v4_fit.glsl"
 #include "v4_starts.glsl"
 layout(local_size_x = 256) in;
+#ifdef TOPP
+const int TOP = TOPP;
+#else
+layout(constant_id = 0) const int TOP = 0;   // 1: level T. A constant of the pipeline, so that the driver can unroll every loop
+#endif
+const int RX = 4 + 12 * TOP, RY = 4 + 8 * TOP, NX = 2 * RX + 1, NY = 2 * RY + 1, nOff = NX * NY;   // the range, offsets per start
+const int WX = 16 + 2 * RX, WY = 16 + 2 * RY, win = WX * WY, NW = 4 - 3 * TOP;                      // a target window, windows
+const int cost0 = NW * win, TRIPS = (NW * nOff + 255) / 256;
 
 shared uint sc[256];    // the source codes: the tile's 8x8 texels with a margin of 4 (4x4 cells of 4x4)
 shared uint wk[3584];   // the target windows (top: one of 48 x 40, else 4 of 24 x 24), then 2 words per job: the costs of the 4 blocks, 16 bits each
 shared uint mn[12];     // 3 minima per block: (cost16 + tie term) << 10 | job
 
-bool top;
-ivec2 R, nx;          // search range and offsets per start along each axis
-int nOff, cost0;
-
-ivec2 start(int k) { return top ? ivec2(0) : ivec2(roundEven(stV[k] / float(1 << pc.lvl))); }   // texels
-ivec2 jobOff(int j) { const int i = j % nOff; return ivec2(i % nx.x, i / nx.x) - R; }
+V4O o;
+V4Lv L;
+uvec4 codes(int f, ivec2 p) {   // the codes of 4 texels in a row from p on; what is outside the level is masked where the costs are summed
+    const int a = clamp(o.cd + v4Tex(L, f, p), o.cd - 4, o.bk);
+    return uvec4(vb[a], vb[a + 1], vb[a + 2], vb[a + 3]);
+}
+ivec2 start(int k) { return TOP != 0 ? ivec2(0) : clamp(ivec2(roundEven(stV[k] / float(1 << pc.lvl))), -ivec2(L.w, L.h), ivec2(L.w, L.h)); }   // texels
+ivec2 jobOff(int j) { const int i = j % nOff; return ivec2(i % NX - RX, i / NX - RY); }
 uvec4 cost4(int j) {
     const uint a = wk[cost0 + 2 * j], b = wk[cost0 + 2 * j + 1];
     return uvec4(a & 0xFFFFu, a >> 16, b & 0xFFFFu, b >> 16);
@@ -29,80 +40,88 @@ void main() {
     const int li = int(gl_LocalInvocationIndex), l = pc.lvl;
     const int dir = int(gl_WorkGroupID.z);
     const ivec2 tile = ivec2(gl_WorkGroupID.xy);
-    const V4O o = v4Offsets();
-    const V4Lv L = v4Lv(l);
-    top = (pc.mode & V4M_TOP) != 0;
-    R = top ? ivec2(16, 12) : ivec2(4);
-    nx = 2 * R + 1;
-    nOff = nx.x * nx.y;
-    const ivec2 ww = 16 + 2 * R;          // a target window
-    const int win = ww.x * ww.y;
-    cost0 = top ? win : 4 * win;
-    if (!top) v4PickStarts(o, dir, tile, 2, 3.75);
-    const int nS = top ? 1 : int(stN), nJ = nS * nOff;
-    const ivec2 org = tile * 8 - 4;
-
-    {
-        const ivec2 p = org + ivec2(li & 15, li >> 4);
-        sc[li] = all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, ivec2(L.w, L.h))) ? vb[o.cd + v4Tex(L, dir, p)] : V4_INV;
-    }
-    for (int i = li; i < nS * win; i += 256) {
-        const ivec2 p = org - R + start(i / win) + ivec2((i % win) % ww.x, (i % win) / ww.x);
-        wk[i] = all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, ivec2(L.w, L.h))) ? vb[o.cd + v4Tex(L, 1 - dir, p)] : V4_INV;
-    }
+    o = v4Offsets();
+    L = v4Lv(l);
+    const ivec2 size = ivec2(L.w, L.h), org = tile * 8 - 4;
     if (li < 12) mn[li] = 0xFFFFFFFFu;
+    if (li < 64) {
+        const uvec4 c = codes(dir, org + ivec2(4 * (li & 3), li >> 2));
+        sc[4 * li] = c.x; sc[4 * li + 1] = c.y; sc[4 * li + 2] = c.z; sc[4 * li + 3] = c.w;
+    }
+    int nS = 1;
+    if (TOP == 0) nS = v4PickStarts(o, dir, tile, 2, 3.75);
+    const int nJ = nS * nOff;
+    [[unroll]] for (int t = 0; t < (NW * win / 4 + 255) / 256; t++) {
+        const int i = li + 256 * t, k = i / (win / 4), q = i % (win / 4);
+        if (k >= nS) break;
+        const uvec4 c = codes(1 - dir, org - ivec2(RX, RY) + start(k) + ivec2(4 * (q % (WX / 4)), q / (WX / 4)));
+        wk[4 * i] = c.x; wk[4 * i + 1] = c.y; wk[4 * i + 2] = c.z; wk[4 * i + 3] = c.w;
+    }
     barrier();
 
+    const ivec2 b0 = tile * 2;
+    const uvec4 need = uvec4(v4Need(L, b0), v4Need(L, b0 + ivec2(1, 0)), v4Need(L, b0 + ivec2(0, 1)), v4Need(L, b0 + 1));
     // the costs: one job = one offset of one start, its 16 cells summed into the 4 block windows (each 3x3 cells, weights 1-2-1 x 1-2-1)
-    const uvec2 wgt[4] = uvec2[4](uvec2(1, 0), uvec2(2, 1), uvec2(1, 2), uvec2(0, 1));   // weight of cell column (or row) c for block 0 and 1
-    for (int j = li; j < nJ; j += 256) {
-        const ivec2 off = jobOff(j) + R;
-        const int base = (j / nOff) * win + off.y * ww.x + off.x;
-        uvec4 acc = uvec4(0u);
-        for (int cy = 0; cy < 4; cy++)
-            for (int cx = 0; cx < 4; cx++) {
-                uvec4 sum = uvec4(0u);
-                for (int r = 0; r < 4; r++) {
-                    const int s = (4 * cy + r) * 16 + 4 * cx, t = base + (4 * cy + r) * ww.x + 4 * cx;
-                    sum += v4Ham(uvec4(sc[s], sc[s + 1], sc[s + 2], sc[s + 3]), uvec4(wk[t], wk[t + 1], wk[t + 2], wk[t + 3]));
+    [[dont_unroll]] for (int t = 0; t < TRIPS; t++) {   // (interleaved, the jobs would not fit in the registers)
+        const int j = li + 256 * t, k = j / nOff;
+        if (j >= nJ) break;
+        const ivec2 off = jobOff(j), d = start(k) + off;
+        const int base = k * win + (off.y + RY) * WX + off.x + RX;
+        // the tile's columns and rows lo .. hi - 1 are inside the level in both frames
+        const ivec2 lo = max(max(-org, -org - d), ivec2(0)), hi = min(size - org - max(d, ivec2(0)), ivec2(16));
+        uint cm[16];
+        [[unroll]] for (int x = 0; x < 16; x++) cm[x] = x >= lo.x && x < hi.x ? 0xFFFFFFFFu : 0u;
+        uvec2 row[4];   // per cell row: the two blocks' sums over the columns, bits | texels << 16
+        [[unroll]] for (int cy = 0; cy < 4; cy++) {
+            uint cell[4];
+            const int ny = max(clamp(hi.y - 4 * cy, 0, 4) - clamp(lo.y - 4 * cy, 0, 4), 0);
+            [[unroll]] for (int cx = 0; cx < 4; cx++) cell[cx] = uint(ny * max(clamp(hi.x - 4 * cx, 0, 4) - clamp(lo.x - 4 * cx, 0, 4), 0)) << 16;
+            [[unroll]] for (int r = 0; r < 4; r++) {
+                const int y = 4 * cy + r;
+                const uint rm = y >= lo.y && y < hi.y ? 0xFFFFFFFFu : 0u;
+                [[unroll]] for (int cx = 0; cx < 4; cx++) {
+                    uint n = 0u;
+                    [[unroll]] for (int u = 0; u < 4; u++) n += uint(bitCount((sc[y * 16 + 4 * cx + u] ^ wk[base + y * WX + 4 * cx + u]) & cm[4 * cx + u]));
+                    cell[cx] += n & rm;
                 }
-                acc += (sum.x + sum.y + sum.z + sum.w) * uvec4(wgt[cx] * wgt[cy].x, wgt[cx] * wgt[cy].y);
             }
-        const uvec4 q = uvec4(vec4(v4Cost(acc.x), v4Cost(acc.y), v4Cost(acc.z), v4Cost(acc.w)) * 65535.0 + 0.5);
+            row[cy] = uvec2(cell[0] + 2u * cell[1] + cell[2], cell[1] + 2u * cell[2] + cell[3]);
+        }
+        const uvec2 a = row[0] + 2u * row[1] + row[2], b = row[1] + 2u * row[2] + row[3];
+        const uvec4 q = uvec4(vec4(v4Cost(a.x, need.x), v4Cost(a.y, need.y), v4Cost(b.x, need.z), v4Cost(b.y, need.w)) * 65535.0 + 0.5);
         wk[cost0 + 2 * j] = q.x | (q.y << 16);
         wk[cost0 + 2 * j + 1] = q.z | (q.w << 16);
     }
     barrier();
 
-    // local minima of each start's cost surface (bit 4 k + b: this thread's k-th job is one for block b)
+    // local minima of each start's cost surface (bit 4 t + b: this thread's t-th job is one for block b)
     uint isMin = 0u;
-    for (int j = li, k = 0; j < nJ; j += 256, k++) {
-        const ivec2 off = jobOff(j) + R;
+    [[unroll]] for (int t = 0; t < TRIPS; t++) {
+        const int j = li + 256 * t;
+        if (j >= nJ) break;
+        const ivec2 off = jobOff(j);
         uvec4 lo = uvec4(65535u);
-        for (int i = 0; i < 9; i++) {
-            const ivec2 d = ivec2(i % 3, i / 3) - 1, q = off + d;
-            if (i != 4 && all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, nx))) lo = min(lo, cost4(j + d.y * nx.x + d.x));
+        [[unroll]] for (int i = 0; i < 9; i++) {
+            const ivec2 d = ivec2(i % 3, i / 3) - 1, q = abs(off + d);
+            if (i != 4) lo = min(lo, q.x <= RX && q.y <= RY ? cost4(j + d.y * NX + d.x) : uvec4(65535u));
         }
         const uvec4 c = cost4(j);
-        for (int b = 0; b < 4; b++)
-            if (c[b] < 65535u && c[b] <= lo[b]) isMin |= 1u << (4 * k + b);
+        [[unroll]] for (int b = 0; b < 4; b++)
+            if (c[b] < 65535u && c[b] <= lo[b]) isMin |= 1u << (4 * t + b);
     }
-    for (int r = 0; r < 3; r++) {   // the best, then twice the best that is at least 2 texels from those found
-        for (int j = li, k = 0; j < nJ; j += 256, k++) {
+    [[unroll]] for (int r = 0; r < 3; r++) {   // the best, then twice the best that is at least 2 texels from those found
+        for (uint todo = isMin; todo != 0u; todo &= todo - 1u) {
+            const int bit = findLSB(todo), b = bit & 3, j = li + 256 * (bit >> 2);
             const ivec2 off = jobOff(j), m = start(j / nOff) + off;
-            const uvec4 c = cost4(j);
-            for (int b = 0; b < 4; b++) {
-                if ((isMin & (1u << (4 * k + b))) == 0u) continue;
-                bool apart = true;
-                for (int q = 0; q < r; q++) {
-                    const uint e = mn[3 * b + q];
-                    if (e == 0xFFFFFFFFu) continue;
-                    const int i = int(e & 1023u);
-                    if (all(lessThan(abs(m - start(i / nOff) - jobOff(i)), ivec2(2)))) apart = false;
-                }
-                // (the 8 per texel of offset decides the ties of a flat block toward the start)
-                if (apart) atomicMin(mn[3 * b + r], ((c[b] + 8u * uint(abs(off.x) + abs(off.y))) << 10) | uint(j));
+            bool apart = true;
+            [[unroll]] for (int q = 0; q < 2; q++) {
+                if (q >= r) break;
+                const uint e = mn[3 * b + q];
+                const int i = int(e & 1023u);
+                if (e != 0xFFFFFFFFu && all(lessThan(abs(m - start(i / nOff) - jobOff(i)), ivec2(2)))) apart = false;
             }
+            // (the 8 per texel of offset decides the ties of a flat block toward the start)
+            if (apart) atomicMin(mn[3 * b + r], (((wk[cost0 + 2 * j + (b >> 1)] >> (16 * (b & 1))) & 0xFFFFu) + 8u * uint(abs(off.x) + abs(off.y))) << 10 | uint(j));
         }
         barrier();
     }
@@ -111,23 +130,23 @@ void main() {
     const ivec2 blk = tile * 2 + ivec2(li & 1, li >> 1);
     if (li >= 4 || blk.x >= L.gw || blk.y >= L.gh) return;
     V4Mo res[3];
-    for (int r = 0; r < 3; r++) {
+    [[unroll]] for (int r = 0; r < 3; r++) {
         res[r] = V4Mo(vec2(0.0), vec3(0.0), 1.0);
         const uint e = mn[3 * li + r];
         if (e == 0xFFFFFFFFu) continue;
         const int j = int(e & 1023u), k = j / nOff;
-        const ivec2 off = jobOff(j), co = clamp(off, 1 - R, R - 1);   // the patch must lie inside the range
+        const ivec2 off = jobOff(j), lim = ivec2(RX, RY) - 1, co = clamp(off, -lim, lim);   // the patch must lie inside the range
         float c[9];
-        for (int i = 0; i < 9; i++) {
-            const ivec2 q = co + R + ivec2(i % 3, i / 3) - 1;
-            c[i] = float(cost4(k * nOff + q.y * nx.x + q.x)[li]) / 65535.0;
+        [[unroll]] for (int i = 0; i < 9; i++) {
+            const ivec2 q = co + ivec2(RX, RY) + ivec2(i % 3, i / 3) - 1;
+            c[i] = float(cost4(k * nOff + q.y * NX + q.x)[li]) / 65535.0;
         }
         res[r] = v4FitPatch(c, float(cost4(j)[li]) / 65535.0, vec2(start(k) + co), co != off ? 1.5 : 0.75, float(1 << l));
     }
     const int bk = v4Bk(o, L, dir, blk);
-    for (int r = 0; r < 3; r++) {
+    [[unroll]] for (int r = 0; r < 3; r++) {
         int best = 0;
-        for (int i = 1; i < 3; i++)
+        [[unroll]] for (int i = 1; i < 3; i++)
             if (res[i].c < res[best].c) best = i;
         v4PutMo(bk + 4 * r, res[best]);
         res[best].c = 2.0;   // taken (the unused ones, c = 1, are all alike)

@@ -24,6 +24,9 @@ const int APR = 4, TW = 16 + 2 * APR;   // 24 x 24 tile
 shared vec4 sQ[TW * TW];   // per tile pixel: (o, o vx, o vy, o |v|^2), 0 outside the frame: the box sums are 81 reads of one vec4
 shared vec4 sH[TW * 16];   // the horizontal 9-sums of sQ (24 rows x 16 columns): the box is separable
 shared uint cntU, sumC, cntE, cntUE;
+#if defined(V4)
+shared uint anyOcc;   // some pixel of the tile is occluded
+#endif
 
 // the field of direction dir at a flow-px position q (index coordinates, pixel k at k): bilinear, clamped
 vec2 fdBil(int dir, vec2 q) {
@@ -78,6 +81,34 @@ void main() {
     const int lid = int(gl_LocalInvocationIndex);
     const ivec2 org = ivec2(gl_WorkGroupID.xy) * 16;
     if (lid == 0) { cntU = 0u; sumC = 0u; cntE = 0u; cntUE = 0u; }
+#if defined(V4)
+    const ivec2 lp = ivec2(gl_LocalInvocationID.xy), p = org + lp;
+    if (lid == 0) anyOcc = 0u;
+    barrier();
+    // every pixel of the tile once: this thread's own first (its e, F and v are needed again below), then its share of the 320 around the 16x16
+    float e = 31.9, F = 0.0;
+    vec2 vv = vec2(0.0);
+    for (int r = 0; r < 3; r++) {
+        const int n = lid + 256 * (r - 1), k = n - 192;
+        if (n >= 320) break;
+        const ivec2 at = r == 0 ? lp + APR : n < 96 ? ivec2(n % TW, n / TW) : n < 192 ? ivec2(n % TW, 16 + n / TW) : ivec2((k & 7) + ((k & 4) << 2), APR + (k >> 3));
+        const ivec2 q = org + at - APR;
+        vec4 s = vec4(0.0);
+        if (q.x >= 0 && q.y >= 0 && q.x < pc.fw && q.y < pc.fh) {
+            float eq, Fq;
+            vec2 vq;
+            consist(dir, q, eq, Fq, vq);
+            const float o = v3Occ(eq, Fq, 1.0);
+            s = vec4(o, o * vq, o * dot(vq, vq));
+            if (o > 0.0) atomicOr(anyOcc, 1u);
+            if (r == 0) { e = eq; F = Fq; vv = vq; }
+        }
+        sQ[at.y * TW + at.x] = s;
+    }
+    barrier();
+    const bool occ = anyOcc != 0u;   // (the same for the whole group)
+    if (occ)
+#else
     // the occlusion value of every pixel of the tile (-1 = outside the frame); the centre's e is kept for the store
     for (int r = 0; r < 3; r++) {
         const int i = lid + 256 * r;
@@ -94,6 +125,7 @@ void main() {
         sQ[i] = q;
     }
     barrier();
+#endif
     for (int i = lid; i < TW * 16; i += 256) {
         const int row = i >> 4, col = i & 15;
         vec4 h = vec4(0.0);
@@ -101,10 +133,15 @@ void main() {
         sH[i] = h;
     }
     barrier();
+#if !defined(V4)
     const ivec2 lp = ivec2(gl_LocalInvocationID.xy);
     const ivec2 p = org + lp;
+#endif
     if (p.x < pc.fw && p.y < pc.fh) {
         vec4 q = vec4(0.0);
+#if defined(V4)
+        if (occ)
+#endif
         for (int j = 0; j < 9; j++) q += sH[(lp.y + j) * 16 + lp.x];
         const float s = q.x, sv2 = q.w;
         const vec2 sv = q.yz;
@@ -114,9 +151,11 @@ void main() {
         const float so = max(s, 1e-3);
         const float spread = sqrt(max(sv2 / so - dot(sv / so, sv / so), 0.0));
         const float g = smoothstep(0.35, 0.70, s / n) * smoothstep(1.0, 3.0, spread);
+#if !defined(V4)
         float e, F;
         vec2 vv;
         consist(dir, p, e, F, vv);
+#endif
         const int pix = p.y * pc.fw + p.x;
         const int N = pc.fw * pc.fh;
         float amb = 0.0;
@@ -156,7 +195,11 @@ void main() {
         // the failed-estimate share counts only the pixels that could have found a partner: not those whose own vector or the camera model's leaves the frame
         // (content that enters or leaves the view is unmatched in the best of estimates; a 500 px pan is not a failed estimate)
         {
+#if defined(V4)
+            const vec2 cm = v4CurOk(0) ? v4Cam(K_CUR + 1, vec2(p)) * (dir == 0 ? 1.0 : -1.0) : vec2(0.0);   // (the camera v4_cam left in V3's words)
+#else
             const vec2 cm = dir == 0 ? camModel(vec2(p)) : -camModel(vec2(p));
+#endif
             const vec2 tc = vec2(p) + cm, tv = vec2(p) + vv;
             const vec2 hi = vec2(float(pc.fw) - 0.5, float(pc.fh) - 0.5);
             if (all(greaterThanEqual(tc, vec2(-0.5))) && all(lessThanEqual(tc, hi)) && all(greaterThanEqual(tv, vec2(-0.5))) && all(lessThanEqual(tv, hi))) {

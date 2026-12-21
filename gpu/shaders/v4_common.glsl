@@ -7,11 +7,12 @@
 // information (1 / px^2), S = covariance (px^2).
 layout(set = 0, binding = 16, std430) buffer V4Buf { uint vb[]; };
 
-// pc.mode bits of V4's estimate passes (framegen.cpp V4M_*). pc.n = T (the coarsest level), pc.lvl = the pass's level, pc.iter = v4_search's range R.
+// pc.mode bits of V4's estimate passes (framegen.cpp V4M_*). pc.n = T (the coarsest level), pc.lvl = the pass's level.
 const int V4M_MEM = 2;     // v4_check: the memory may be used (Interpolator::setDebugV4 bit 3 is clear)
-const int V4M_TOP = 4;     // the coarsest level: v4_coarse searches exhaustively around zero, v4_tree has no coarser tree
+const int V4M_TOP = 4;     // the coarsest level: v4_tree has no coarser tree
 const int V4M_FINAL = 8;   // v4_tree: level 1: V3's level-0 block records are written as well
 const int V4M_UP = 16;     // v4_tree: sum the evidence into the tree
+const int V4M_STILL = 32;  // v4_tree, level 1: every tile of v4_edge gets the still label (Settings::v2StaticMask is off: there is no mask to ask)
 
 // ---- tuning constants (all are starting values, none is measured yet; each can be overridden with -D for a study)
 #ifndef V4_NEFF
@@ -39,6 +40,7 @@ const int K_NEW = 3;       // that is never executed changes nothing: the host k
 const int K_DIFF = 4;      // the mean difference v4_check measured (float bits, levels)
 const int K_CUR = 8;       // + 8 dir: this estimate's camera so far (v4_cam; zeroed by v4_check): valid, 6 floats, variance (flow px^2)
 const int K_CAM = 24;      // + 8 slot: the camera of the pair that wrote the memory slot, as prev -> curr on that pair's curr grid (v4_keep): valid, 6 floats
+const int K_DCAM = 40;     // 6 floats: this estimate's camera (dir 0) minus the memory slot's: v4_cam; 0 while either is missing (v4_check)
 const int V4_KWORDS = 64;
 // a camera = 6 floats in V3's G_AFF form: d = (a0 + a1 X + a2 Y, b0 + b1 X + b2 Y), X = (x - cx) / cx, Y = (y - cy) / cy
 
@@ -65,7 +67,7 @@ int v4NodeOff(V4Lv L, int k) { int o = 0; for (int j = 1; j < k; j++) { const iv
 // first the two regions that do not depend on T (a pass whose pc.n is not T may use them):
 int v4ElI(int dir, int pix) { return V4_KWORDS + dir * pc.fw * pc.fh + pix; }                    // 2 N: the error ellipse of FD[dir] per flow px (v4El)
 int v4Mm(int slot, int pix) { return V4_KWORDS + 2 * ((1 + slot) * pc.fw * pc.fh + pix); }       // 4 N: the memory, 2 slots of 2 words per flow px
-struct V4O { int rw, cd, bk, pb, nd, kt, Qn; };
+struct V4O { int rw, cd, bk, pb, nd, kt, tc, Qn; };
 V4O v4Offsets() {
     const int N = pc.fw * pc.fh;
     const V4Lv A = v4Lv(1), Z = v4Lv(pc.n);
@@ -78,6 +80,7 @@ V4O v4Offsets() {
     o.pb = o.bk + 32 * Qb;         // 8 Qb: block results, 4 words (v4Pb)
     o.nd = o.pb + 8 * Qb;          // 48 Qn: tree areas, 2 slots x 2 directions x 12 words (v4Nd)
     o.kt = o.nd + 48 * o.Qn;       // w_T h_T: the luma of curr's coarsest level, kept for the next estimate's v4_check
+    o.tc = o.kt + Z.w * Z.h;       // 20 per block of level 1: the tree of level 2 at the block's centre (v4Tc, v4PutFit), for v4_edge
     return o;
 }
 int v4Tex(V4Lv L, int f, ivec2 p) { return 2 * L.off + f * L.w * L.h + p.y * L.w + p.x; }                        // + o.rw or o.cd
@@ -85,6 +88,7 @@ int v4BlkI(V4Lv L, int dir, ivec2 b) { return 2 * L.blk + dir * L.gw * L.gh + b.
 int v4Bk(V4O o, V4Lv L, int dir, ivec2 b) { return o.bk + 16 * v4BlkI(L, dir, b); }
 int v4Pb(V4O o, V4Lv L, int dir, ivec2 b) { return o.pb + 4 * v4BlkI(L, dir, b); }
 int v4Nd(V4O o, int slot, int dir, int i) { return o.nd + 12 * ((2 * slot + dir) * o.Qn + i); }                   // i = v4NodeOff(L, k) + y gridW + x
+int v4Tc(V4O o, V4Lv L1, int dir, ivec2 b) { return o.tc + 10 * v4BlkI(L1, dir, b); }                              // L1 = v4Lv(1)
 // flow px position of the centre of block b of level l; of area i of class k (k = 0: a block)
 vec2 v4BlkC(int l, vec2 b) { return (b + 0.5) * float(4 << l) - 0.5; }
 vec2 v4NodeC(int l, int k, vec2 i) { return (i + 0.5) * float((4 << l) << k) - 0.5; }
@@ -169,19 +173,17 @@ vec2 v4Cam(int k, vec2 x) {   // the 6 floats at state word k as a motion at flo
 }
 bool v4CurOk(int dir) { return vb[K_CUR + 8 * dir] != 0u; }
 // Memory, 2 words per flow px of the new prev's grid (v4_keep): packHalf2x16(motion prev -> curr of the last pair), trust 8 bits | screen-fixed evidence << 8
-float v4MemFixed(ivec2 p) {   // screen-fixed evidence -8 .. 8 at flow px p (0 when the memory may not be used)
-    if (vb[K_OK] == 0u) return 0.0;
+float v4MemFixedAt(bool ok, int slot, ivec2 p) {   // screen-fixed evidence -8 .. 8 at flow px p; ok = K_OK, slot = K_SLOT (0 when the memory may not be used)
     p = clamp(p, ivec2(0), ivec2(pc.fw - 1, pc.fh - 1));
-    return float((vb[v4Mm(int(vb[K_SLOT]), p.y * pc.fw + p.x) + 1] >> 8) & 255u) * (16.0 / 255.0) - 8.0;
+    const uint w = vb[v4Mm(slot, p.y * pc.fw + p.x) + 1];
+    return ok ? float((w >> 8) & 255u) * (16.0 / 255.0) - 8.0 : 0.0;
 }
+float v4MemFixed(ivec2 p) { return v4MemFixedAt(vb[K_OK] != 0u, int(vb[K_SLOT]), p); }
 vec2 v4MemAt(vec2 x, out float trust) {   // the motion prev -> curr expected at prev position x: this camera + (last motion - last camera)
     const ivec2 p = clamp(ivec2(floor(x + 0.5)), ivec2(0), ivec2(pc.fw - 1, pc.fh - 1));
     const int i = v4Mm(int(vb[K_SLOT]), p.y * pc.fw + p.x);
     trust = float(vb[i + 1] & 255u) * (1.0 / 255.0);
-    vec2 v = unpackHalf2x16(vb[i]);
-    const int kc = K_CAM + 8 * int(vb[K_SLOT]);
-    if (v4CurOk(0) && vb[kc] != 0u) v += v4Cam(K_CUR + 1, vec2(p)) - v4Cam(kc + 1, vec2(p));
-    return v;
+    return unpackHalf2x16(vb[i]) + v4Cam(K_DCAM, vec2(p));
 }
 vec2 v4MemPred(int dir, vec2 x, out float trust) {   // ... as a motion of direction dir at x of that direction's grid; trust 0 without a memory
     trust = 0.0;
