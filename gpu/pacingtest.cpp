@@ -4371,7 +4371,7 @@ TEST_CASE( "decision: a game that really drops starts generating within 0.5 s, o
 		INFO( "seed " << seed << " starts at " << flOn );
 		CHECK( flOn > 5.0 );
 		CHECK( flOn - 5.0 < 0.5 );
-		CHECK( flOn - 5.0 >= 0.3 * 0.5 );          // not instantly: the dwell and the steady rate
+		CHECK( flOn - 5.0 >= 0.01 );               // a few frames of median history (a decisive drop has no dwell)
 		CHECK( d.pacer.Generating() );
 
 		// 150 -> 320 fps at t = 5 s.
@@ -4396,6 +4396,33 @@ TEST_CASE( "decision: a game that really drops starts generating within 0.5 s, o
 		CHECK( flOn2 - 5.0 < 1.0 );
 		CHECK( e.pacer.Generating() );
 	}
+}
+
+TEST_CASE( "decision: a game falling far below the target re-starts generating within a few frames", "[steady][flap][rearm]" )
+{
+	// The user's report: Target mode, the game at ~400 fps (generation off), then limited to 60:
+	// generating took ~1.3 s (the steady rate's clamped EMA) + 0.3 s (the dwell); a fixed
+	// multiplier was fluid at once. 280 Hz, Target = refresh.
+	for ( double flFrom : { 400.0, 1000.0 } )
+	{
+		for ( double flTo : { 60.0, 120.0 } )
+		{
+			Driver d = FlapDriver();
+			const Ns tEnd = 12 * 1000 * MS;
+			d.RunArrivals( Arrivals( 3 * MS, tEnd, [&]( double t ) { return t < 5.0 ? flFrom : flTo; }, 0.05, 1 ), tEnd );
+			REQUIRE_FALSE( d.log[ d.log.size() / 4 ].gen );
+			const double flOn = FirstFlipAfter( d, 5.0 );
+			INFO( flFrom << " -> " << flTo << " fps starts " << flOn - 5.0 << " s after the drop" );
+			CHECK( flOn > 5.0 );
+			CHECK( flOn - 5.0 < 0.15 );
+			CHECK( d.pacer.Generating() );
+		}
+	}
+	// ... and a hitch at 400 fps (up to 3 samples of the 8) is not a step.
+	Driver h = FlapDriver();
+	const Ns tEnd = 20 * 1000 * MS;
+	h.RunArrivals( Arrivals( 3 * MS, tEnd, []( double ) { return 400.0; }, 0.05, 1, 10 * 1000 * MS, 50.0 ), tEnd );
+	CHECK( CountFlips( h, 3000 * MS ).n == 0 );
 }
 
 TEST_CASE( "decision: a single hitch does not flip the state", "[steady][flap]" )
