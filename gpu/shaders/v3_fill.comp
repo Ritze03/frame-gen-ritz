@@ -8,9 +8,14 @@
 //   FF = mix(FD, v_fill, smoothstep(0.2, 0.8, o_est)).
 // o_est is the occlusion of 3.11 with the estimate's defaults and the garbage measure applied (v3OccEff: a broad inconsistent region has no
 // trustworthy neighbour within reach, and is smeared by `u` instead). Soft all the way: the mix ramps with o_est, no switch.
+// -DV4=1 (MotionVersion::V4, gpu/V4.md section 6): afterwards a place of prev that curr hides takes its motion from the last pair's memory (binding 16),
+// softly by the memory's trust and by o_est, and its garbage measure falls with it. Without a usable memory the output is V3's.
 #include "common.glsl"
 #include "v3_common.glsl"
 #include "v3_maps.glsl"
+#if defined(V4)
+#include "v4_common.glsl"
+#endif
 layout(local_size_x = 16, local_size_y = 16) in;
 
 const int R_FILL = 12;   // flow px of the dense walk; beyond it the walk probes at growing strides up to R_FAR (tuning D5: strips of 90 flow px: a layer at 180 px per pair)
@@ -154,6 +159,19 @@ void main() {
     }
     if (copy) r = fdAt(dir, pix);
     if ((pc.mode & 4) == 0) edgeBand(dir, p, pix, r);
+#if defined(V4)
+    // dir 0 only: what curr hides of prev was visible one pair ago, so its motion is known (what prev hides of curr was never seen: V3's fill)
+    if (dir == 0) {
+        float tm;
+        const vec2 vm = v4MemPred(0, vec2(p), tm);
+        const float wm = tm * smoothstep(0.2, 0.8, o);
+        if (wm > 0.0) {
+            r = mix(r, vm, wm);
+            const uint w0 = ax[mapOff(0) + pix];   // (read again: the fill and the edge band above may have lowered g)
+            ax[mapOff(0) + pix] = (w0 & 0x00ffffffu) | (uint(float(w0 >> 24) * (1.0 - wm) + 0.5) << 24);
+        }
+    }
+#endif
     const int ff = pc.fdOff + 4 * N + dir * 2 * N + 2 * pix;   // FF[2] follows FD[2] (2N floats per direction)
     fl[ff] = r.x;
     fl[ff + 1] = r.y;
