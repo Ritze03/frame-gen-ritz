@@ -1,8 +1,52 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// MotionVersion::V4 (gpu/V4.md): stub, not built yet
+// MotionVersion::V4 (gpu/V4.md section 2): a 32-bit texture code per texel of level l = pc.lvl >= 1 and the mean colour of every 4x4 block.
+// Code of texel p: for each neighbour at offsets {-2, 0, 2}^2 without (0, 0), row by row, k = 0..7, d = Y(p + o_k) - Y(p); the 4 bits at 4k say
+// d > T0, d > T1, d < -T0, d < -T1, so the number of differing bits of two codes is the sum of their step differences (steps -2 .. 2). Neighbours
+// outside the level are clamped to its edge. The code does not change with a brightness offset (fades, flashes).
+// Reads RW level l; writes CD level l and word 12 of the block records of dir = frame (v4PackRaw, the mean over the block's texels inside the level).
+// Dispatch per level: ceil(w_l / 16) x ceil(h_l / 16) x 2 (z = frame), workgroup 16x16 over a 20x20 tile (2 texels of margin, clamp to edge).
 #include "common.glsl"
 #include "v3_common.glsl"
 #include "v4_common.glsl"
-layout(local_size_x = 8, local_size_y = 8) in;
-void main() {}
+layout(local_size_x = 16, local_size_y = 16) in;
+
+#ifndef V4_T0
+#define V4_T0 0.6   // levels: a neighbour that differs by more counts as brighter / darker
+#endif
+#ifndef V4_T1
+#define V4_T1 2.0   // levels: ... as clearly brighter / darker
+#endif
+
+const int TA = 20;   // the 16x16 tile and its margin
+shared uint tile[TA * TA];   // raw texel words
+
+void main() {
+    const int lid = int(gl_LocalInvocationIndex);
+    const int f = int(gl_WorkGroupID.z);
+    const V4O o = v4Offsets();
+    const V4Lv L = v4Lv(pc.lvl);
+    const ivec2 size = ivec2(L.w, L.h), l = ivec2(gl_LocalInvocationID.xy), p = ivec2(gl_GlobalInvocationID.xy);
+    for (int i = lid; i < TA * TA; i += 256) {
+        const ivec2 q = clamp(p - l - 2 + ivec2(i % TA, i / TA), ivec2(0), size - 1);
+        tile[i] = vb[o.rw + v4Tex(L, f, q)];
+    }
+    barrier();
+    if (p.x >= L.w || p.y >= L.h) return;
+    const int c = (l.y + 2) * TA + l.x + 2;
+    const float y = v4Raw(tile[c]).x;
+    uint code = 0u;
+    for (int k = 0; k < 8; k++) {
+        const int j = k < 4 ? k : k + 1;   // cell of the 3x3 neighbourhood, the middle one left out
+        const float d = v4Raw(tile[c + (j / 3 - 1) * 2 * TA + (j % 3 - 1) * 2]).x - y;
+        const uint n = uint(d > V4_T0) | uint(d > V4_T1) << 1 | uint(d < -V4_T0) << 2 | uint(d < -V4_T1) << 3;
+        code |= n << (4 * k);
+    }
+    vb[o.cd + v4Tex(L, f, p)] = code;
+    if (((l.x | l.y) & 3) != 0) return;   // the block's first thread takes its mean colour
+    const ivec2 e = min(size - p, ivec2(4));
+    vec3 sum = vec3(0.0);
+    for (int j = 0; j < e.y; j++)
+        for (int i = 0; i < e.x; i++) sum += v4Raw(tile[c + j * TA + i]);
+    vb[v4Bk(o, L, f, p >> 2) + 12] = v4PackRaw(sum / float(e.x * e.y));
+}
