@@ -97,7 +97,7 @@ Known limits, plainly: the static-structure mask is luma-based (a HUD element is
 
 ## Motion version 4
 
-`MotionVersion::V4` is new: complete and compiles, but **it has never run on a GPU** and there is no quality or cost figure (design: `gpu/V4.md`).
+`MotionVersion::V4` is new: complete and compiles, but **it has never run on a GPU**: nothing is measured and there is no quality figure (design: `gpu/V4.md`). Expected cost: about 0.6 ms per real pair at 1080p 2x, an estimate from the driver compiler's report.
 It runs inside V3's frame with a different motion core and picture stage: it matches small texture codes, keeps up to three motions per block with error bars, lets unsure blocks lean on their neighbours, on larger areas and on the last pair's motion, decides edges per flow pixel, and blurs only as far as the position error reaches.
 
 - **V4.0** = rule blend (`v3Blend` 0). **V4.0 Hybrid** = `v3Blend` 1 (Fluidity) or 2 (Consistency): today's nets, trained on V3.5's motion. Rgba8 / Bgra8 and Rgb10 only, as in V3.

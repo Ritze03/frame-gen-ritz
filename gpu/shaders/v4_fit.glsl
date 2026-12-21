@@ -7,10 +7,19 @@ uvec4 v4Ham(uvec4 s, uvec4 t) {
     const uvec4 c = uvec4(bitCount(s ^ t)) + 0x10000u;
     return mix(mix(c, uvec4(0u), equal(s, uvec4(V4_INV))), uvec4(0u), equal(t, uvec4(V4_INV)));
 }
-// share of differing bits of a window's summed word; 1 (= none) with less than half of the full weight of 256
-float v4Cost(uint w) {
+// the texels (weighted) of block b's window that lie inside the level: 256, less at the border; half of them must be seen in both frames, at least 32
+uint v4Need(V4Lv L, ivec2 b) {
+    ivec2 n = ivec2(0);
+    for (int i = 0; i < 3; i++) {
+        const ivec2 c = 4 * (b + i - 1);   // the cell's first texel
+        n += (2 - abs(i - 1)) * (clamp(ivec2(L.w, L.h) - c, ivec2(0), ivec2(4)) - clamp(-c, ivec2(0), ivec2(4)));
+    }
+    return uint(max(n.x * n.y / 2, 32));
+}
+// share of differing bits of a window's summed word; 1 (= none) with fewer than `need` texels
+float v4Cost(uint w, uint need) {
     const uint n = w >> 16;
-    return n < 128u ? 1.0 : float(w & 0xFFFFu) / float(32u * n);
+    return n < need ? 1.0 : float(w & 0xFFFFu) / float(32u * n);
 }
 
 // c: the costs of the 3x3 offsets around the whole-texel motion `centre`, row by row (>= 1: missing); cb: the best sampled cost; lim: how far the fit may

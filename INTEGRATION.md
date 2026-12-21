@@ -368,7 +368,7 @@ Totals: 20 mandatory V3 headers beside the per-format ones (14 plain, 3 hook (j)
 - `fgtest --format F --bench N --mult M --set algo=v3`: per-pass profile and back-to-back cost; `shifttest.py FGTEST --v3` adds V3 to the shift test.
 
 ## Motion version 4 (`MotionVersion::V4`)
-New (design: `gpu/V4.md`): complete and compiles; **it has never run on a GPU**, and there is no quality or cost figure. V1 to V3.5 are unchanged.
+New (design: `gpu/V4.md`): complete and compiles; **it has never run on a GPU**: nothing is measured and there is no quality figure. Expected cost: about 0.6 ms per real pair at 1080p 2x, an estimate from the driver compiler's report. V1 to V3.5 are unchanged.
 
 **Selecting it.** `Settings::motionVersion = MotionVersion::V4` (value 4), in `InitInfo::settings` or with `setSettings()`; a switch drops the current estimate. `v3Blend` 0 = V4.0, 1 / 2 = V4.0 Hybrid (today's nets, trained on V3.5's motion; Rgba8 / Bgra8 and Rgb10 only). `flowScale` 1, 2, 4. A format whose V3 planes or V4 synthesis are not built is refused by `init()` / `setSettings()` with a reason.
 
@@ -376,7 +376,7 @@ New (design: `gpu/V4.md`): complete and compiles; **it has never run on a GPU**,
 
 **Memory of the last pair.** The host has nothing to do. It is used only when this pair's `prev` is the last pair's `curr`, which the library checks itself from the picture.
 
-**Device memory** at `flowScale` 2, computed from `v4Layout` and `v3Layout` (V3's three buffers + V4's state buffer): 1080p 56.0 + 16.6 = 72.6 MiB, 1440p 99.5 + 29.6 = 129.1 MiB, 4K 223.9 + 66.6 = 290.4 MiB; a motion-blurred output adds what it adds under V3 (7.9 MiB per interior sample at 1080p).
+**Device memory** at `flowScale` 2, computed from `v4Layout` and `v3Layout` (V3's three buffers + V4's state buffer): 1080p 56.0 + 17.3 = 73.3 MiB, 1440p 99.5 + 30.7 = 130.2 MiB, 4K 223.9 + 69.0 = 292.9 MiB; a motion-blurred output adds what it adds under V3 (7.9 MiB per interior sample at 1080p).
 
 **Tests only.** `Interpolator::setDebugV4(off)` runs V3's passes in place of V4's (bits: 1 edges, 2 occlusion and fill, 4 projection and synthesis, 8 memory off).
 
@@ -390,7 +390,7 @@ New (design: `gpu/V4.md`): complete and compiles; **it has never run on a GPU**,
 | `v3_synth.comp`, per format | `-DFG_FORMAT_<FMT>=1 -DV4=1` | `v3_synth_4_<fmt>_spv` | `v3_synth_4_<fmt>_spv.h` | optional (probed) |
 | `v3_synth.comp`, Rgb10 only | `-DFG_FORMAT_RGB10=1 -DV4=1 -DV3B=1` | `v3_synth_4b_rgb10_spv` | `v3_synth_4b_rgb10_spv.h` | optional (probed) |
 
-`<fmt>` = `rgb10`, `f16`, `nv12`, `p010`; a format's probe sits inside V3's probe of that format. Mandatory = included without a probe, a missing header is a compile error. New include files: `v4_common.glsl`, `v4_solve.glsl`, `v4_fit.glsl`, `v4_starts.glsl`. Embedded SPIR-V: the 9 passes 445 KB, the five other mandatory builds 308 KB; per format `v3_synth_4` 86 KB (Rgb10), 90 KB (RgbaF16), 93 KB (Nv12, P010), and the Rgb10 Hybrid 111 KB; 1226 KB with everything.
+`<fmt>` = `rgb10`, `f16`, `nv12`, `p010`; a format's probe sits inside V3's probe of that format. Mandatory = included without a probe, a missing header is a compile error. New include files: `v4_common.glsl`, `v4_solve.glsl`, `v4_fit.glsl`, `v4_starts.glsl`. Embedded SPIR-V: the 9 passes 460 KB, the five other mandatory builds 308 KB; per format `v3_synth_4` 86 KB (Rgb10), 90 KB (RgbaF16), 93 KB (Nv12, P010), and the Rgb10 Hybrid 111 KB; 1242 KB with everything.
 
 ## Learned motion estimate (`MotionVersion::Learned`, testing branch `ml-fg-testing`)
 Opt-in: V1 with its motion search replaced by ml-fg's learned estimator, then ml-fg's zero-motion test. The settings:

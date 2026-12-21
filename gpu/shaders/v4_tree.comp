@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
 // MotionVersion::V4, the evidence tree of one level l = pc.lvl (gpu/V4.md section 4). Dispatch: 8x8 threads = 8x8 blocks, ceil(gw / 8) x ceil(gh / 8) x 2
 // (z = direction). Every block chooses among its own motions, the coarser tree's and its neighbours' best ones and merges what agrees with the choice.
 // Reads BK words 0..12, the tree of level l + 1 (slot (l + 1) & 1), the camera and the memory. Writes PB, BK word 13, with V4M_UP the areas of 2x2, 4x4 and
@@ -13,6 +14,9 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #ifndef V4_LS
 #define V4_LS 0.35   // weight of a neighbour's opinion against the block's own
 #endif
+#ifndef V4_SAMEH
+#define V4_SAMEH 0.125   // texels: a neighbour's motion this close to another hypothesis is not one of its own
+#endif
 #ifndef V4_LT
 #define V4_LT 0.7    // weight of the coarser tree's opinion
 #endif
@@ -24,6 +28,7 @@ shared uint sC[100];          // mean colour (v4PackRaw); V4_INV = outside the b
 shared float sE[64 * V4_EV];
 shared V4Fit sT;              // the coarser tree at the group's centre
 
+bool far(vec2 d, float r) { return max(abs(d.x), abs(d.y)) > r; }
 float q(vec2 d, vec3 L) { return exp(-0.5 * max(v4Quad(L, d), 0.0)); }   // (max: rounding of a nearly singular L must not give exp of a large number)
 
 void main() {
@@ -38,48 +43,49 @@ void main() {
     const float sc = float(16 << l);   // the sums' coordinates: X = (x - xg) / sc, -1 .. 1 over the group
 
     // ---- load
-    for (int idx = lid; idx < 100; idx += 64) {
+    const bool mem = vb[K_OK] != 0u;
+    const int slot = int(vb[K_SLOT]);
+    const bool cam = v4CurOk(dir);
+    const V4Fit cf = v4CurFit(dir, xg);
+    [[unroll]] for (int i = 0; i < 2; i++) {
+        const int idx = min(lid + 64 * i, 99);
         const ivec2 n = org + ivec2(idx % 10, idx / 10) - 1;
-        const bool in_ = all(greaterThanEqual(n, ivec2(0))) && all(lessThan(n, ivec2(L.gw, L.gh)));
-        const int rec = in_ ? v4Bk(o, L, dir, n) : 0;
-        sC[idx] = in_ ? vb[rec + 12] : V4_INV;
+        const ivec2 nc = clamp(n, ivec2(0), ivec2(L.gw, L.gh) - 1);   // (read anyway: a branch per read would make them wait for each other)
+        const bool in_ = n == nc;
+        const int rec = v4Bk(o, L, dir, nc);
+        const uint mc = vb[rec + 12];
         V4Mo m[3];
         float c1 = 1.0, sum = 0.0;
-        for (int j = 0; j < 3; j++) {
-            m[j] = V4Mo(vec2(0.0), vec3(0.0), 1.0);
-            if (in_) m[j] = v4GetMo(rec + 4 * j);
+        [[unroll]] for (int j = 0; j < 3; j++) {
+            m[j] = v4GetMo(rec + 4 * j);
+            if (!in_) m[j].c = 1.0;
             c1 = min(c1, m[j].c);
         }
         vec3 p = vec3(0.0);
-        for (int j = 0; j < 3; j++) {
+        [[unroll]] for (int j = 0; j < 3; j++) {
             if (m[j].c < 1.0) p[j] = exp(-V4_NEFF * (m[j].c - c1) / (c1 + V4_C0));
             sum += p[j];
         }
         p /= max(sum, 1e-6);   // (sum >= 1 with any motion: the best one has weight 1)
-        for (int j = 0; j < 3; j++) {
+        if (lid + 64 * i >= 100) continue;
+        sC[idx] = in_ ? mc : V4_INV;
+        [[unroll]] for (int j = 0; j < 3; j++) {
             sV[3 * idx + j] = m[j].v;
             sL[3 * idx + j] = vec4(v4Inv(v4CovOf(m[j].L) + v4Iso(s0 + 0.0009 * dot(m[j].v, m[j].v))), p[j]);
         }
     }
-    if (lid == 0) {
-        V4Fit t = V4Fit(vec2(0.0), vec4(0.0), vec3(0.0), 0.0);
-        if (!top) t = v4Tree(o, l + 1, dir, xg);
-        sT = t;
-    }
+    const vec2 x = v4BlkC(l, vec2(b));
+    V4Fit t = V4Fit(vec2(0.0), vec4(0.0), vec3(0.0), 0.0);   // (at the top: no tree, neighbours move as they are)
+    if (!top) t = v4Tree(o, l + 1, dir, x);
+    if (lid == 36) sT = V4Fit(t.v + v4Lin(t.A, xg - x), t.A, t.S, t.n);   // block (4, 4) is half a block from the group's centre
     barrier();
 
     float ev[V4_EV];
     for (int i = 0; i < V4_EV; i++) ev[i] = 0.0;
     if (b.x < L.gw && b.y < L.gh) {
         // ---- choose
-        const vec2 x = v4BlkC(l, vec2(b));
         const int rec = v4Bk(o, L, dir, b), c = (lxy.y + 1) * 10 + lxy.x + 1;
-        V4Fit t = V4Fit(vec2(0.0), vec4(0.0), vec3(0.0), 0.0);   // (at the top: no tree, neighbours move as they are)
-        vec3 tL = vec3(0.0);
-        if (!top) {
-            t = v4Tree(o, l + 1, dir, x);
-            tL = v4Inv(t.S + v4Iso(s0 + 0.0009 * dot(t.v, t.v)));
-        }
+        const vec3 tL = top ? vec3(0.0) : v4Inv(t.S + v4Iso(s0 + 0.0009 * dot(t.v, t.v)));
         V4Mo own[3];
         vec3 oQ[3], op;
         for (int j = 0; j < 3; j++) {
@@ -87,56 +93,55 @@ void main() {
             oQ[j] = v4Inv(v4CovOf(own[j].L) + v4Iso(s0));
             op[j] = sL[3 * c + j].w;
         }
-        // hypotheses: 0..2 own, 3 the tree, 4..12 the neighbours' best (4 + 4, the block itself, stays unused)
-        vec2 hv[13], nOff[9];
-        float hs[13], nW[9];
-        uint used = 0u;
-        for (int j = 0; j < 3; j++) {
-            hv[j] = own[j].v;
+        // hypotheses: 0..2 own, 3 the tree, 4..12 the neighbours' best (their first; 4 + 4, the block itself, stays unused)
+        vec2 nOff[9], nv[9];
+        float nW[9];
+        uint used = top ? 0u : 8u;
+        for (int j = 0; j < 3; j++)
             if (op[j] > 0.0) used |= 1u << j;
-        }
-        hv[3] = t.v;
-        if (!top) used |= 8u;
         const vec3 col = v4Raw(sC[c]);
-        for (int n = 0; n < 9; n++) {
+        const float tol = V4_SAMEH * float(1 << l);
+        [[unroll]] for (int n = 0; n < 9; n++) {
             const ivec2 d = ivec2(n % 3, n / 3) - 1;
             const int i = c + 10 * d.y + d.x;
             nOff[n] = v4Lin(t.A, -vec2(d) * bsz);
             nW[n] = n == 4 || sC[i] == V4_INV ? 0.0 : exp(-dot(abs(col - v4Raw(sC[i])), vec3(1.0 / 24.0)));
-            int best = 3 * i;
-            for (int k = 1; k < 3; k++)
-                if (sL[3 * i + k].w > sL[best].w) best = 3 * i + k;
-            hv[4 + n] = sV[best] + nOff[n];
-            if (n != 4 && sL[best].w > 0.0) used |= 1u << (4 + n);
+            nv[n] = sV[3 * i] + nOff[n];
+            // one that says the same as another hypothesis is not tried again
+            bool fresh = n != 4 && sL[3 * i].w > 0.0 && (top || far(nv[n] - t.v, tol));
+            [[unroll]] for (int j = 0; j < 3; j++) fresh = fresh && (op[j] <= 0.0 || far(nv[n] - own[j].v, tol));
+            [[unroll]] for (int m = 0; m < 9; m++)
+                if (m < n) fresh = fresh && ((used & (16u << m)) == 0u || far(nv[n] - nv[m], tol));
+            if (fresh) used |= 16u << n;
         }
         vec2 hb = vec2(0.0);
         float sb = -1e30;
-        for (int h = 0; h < 13; h++) {
-            hs[h] = 0.0;
-            if ((used & (1u << h)) == 0u) continue;
-            const vec2 v = hv[h];
+        for (uint todo = used; todo != 0u; todo &= todo - 1u) {
+            const int h = findLSB(todo), nh = max(h - 4, 0), at = c + 10 * (nh / 3 - 1) + nh % 3 - 1;
+            const vec2 v = h == 3 ? t.v : h < 3 ? sV[3 * c + h] : sV[3 * at] + v4Lin(t.A, -vec2(nh % 3 - 1, nh / 3 - 1) * bsz);
             float a = 1e-3;
-            for (int j = 0; j < 3; j++) a += op[j] * q(v - own[j].v, oQ[j]);
+            [[unroll]] for (int j = 0; j < 3; j++) a += op[j] * q(v - own[j].v, oQ[j]);
             float s = log(a);
-            for (int n = 0; n < 9; n++) {
-                if (nW[n] == 0.0) continue;
+            [[unroll]] for (int n = 0; n < 9; n++) {
+                if (n == 4) continue;
                 const int i = 3 * (c + 10 * (n / 3 - 1) + n % 3 - 1);
                 const vec2 d = v - nOff[n];
                 float e = 0.0;
-                for (int k = 0; k < 3; k++) e += sL[i + k].w * q(d - sV[i + k], sL[i + k].xyz);
+                [[unroll]] for (int k = 0; k < 3; k++) { const vec4 nl = sL[i + k]; e += nl.w * q(d - sV[i + k], nl.xyz); }
                 s += V4_LS * nW[n] * log(0.05 + 0.95 * e);
             }
             if (!top) s += V4_LT * log(0.05 + 0.95 * q(v - t.v, tL));
-            hs[h] = s;
+            sE[lid * V4_EV + h] = s;   // (this thread's own cells, free until the evidence is stored below)
             if (s > sb) { sb = s; hb = v; }   // (a tie: the lowest index)
         }
         float agree = 0.0, all_ = 0.0;
         const float reach = max(0.5 * float(1 << l), 0.03 * length(hb));
-        for (int h = 0; h < 13; h++) {
-            if ((used & (1u << h)) == 0u) continue;
-            const float e = exp(hs[h] - sb);
+        for (uint todo = used; todo != 0u; todo &= todo - 1u) {
+            const int h = findLSB(todo), nh = max(h - 4, 0), at = c + 10 * (nh / 3 - 1) + nh % 3 - 1;
+            const vec2 v = h == 3 ? t.v : h < 3 ? sV[3 * c + h] : sV[3 * at] + v4Lin(t.A, -vec2(nh % 3 - 1, nh / 3 - 1) * bsz);
+            const float e = exp(sE[lid * V4_EV + h] - sb);
             all_ += e;
-            if (length(hv[h] - hb) <= reach) agree += e;
+            if (length(v - hb) <= reach) agree += e;
         }
         const float trust = clamp(agree / max(all_, 1e-30), 0.0, 1.0);
 
@@ -148,10 +153,10 @@ void main() {
             M += a * own[j].L;
             r += a * v4Mul(own[j].L, own[j].v - hb);
         }
-        for (int n = 0; n < 9; n++) {
-            if (nW[n] == 0.0) continue;
+        [[unroll]] for (int n = 0; n < 9; n++) {
+            if (n == 4) continue;
             const int i = 3 * (c + 10 * (n / 3 - 1) + n % 3 - 1);
-            for (int k = 0; k < 3; k++) {
+            [[unroll]] for (int k = 0; k < 3; k++) {
                 const vec3 Q = sL[i + k].xyz;
                 const vec2 d = sV[i + k] + nOff[n] - hb;
                 const float a = 0.5 * nW[n] * sL[i + k].w * q(d, Q);
@@ -168,15 +173,27 @@ void main() {
         const vec2 v = hb + v4Mul(v4Inv(M + v4Iso(1e-6 + 1e-5 * (M.x + M.z))), r);
         v4PutMo(v4Pb(o, L, dir, b), V4Mo(v, clamp(M, vec3(-65504.0), vec3(65504.0)), trust));
 
-        float fixed_ = 0.0;
-        for (int i = 0; i < 4; i++) fixed_ += 0.25 * v4MemFixed(ivec2(floor(x + (vec2(i & 1, i >> 1) - 0.5) * (0.5 * bsz) + 0.5)));
+        float fixed_ = 0.0, fixMax = 0.0;
+        [[unroll]] for (int i = 0; i < 4; i++) {
+            const float f = v4MemFixedAt(mem, slot, ivec2(floor(x + (vec2(i & 1, i >> 1) - 0.5) * (0.5 * bsz) + 0.5)));
+            fixed_ += 0.25 * f;
+            fixMax = max(fixMax, f);
+        }
         const float fix = length(hb) < 0.5 ? smoothstep(1.0, 3.0, fixed_) : 0.0;
         vec4 w = vec4(0.0, 0.0, 0.0, fix);
         for (int j = 0; j < 3; j++)
-            if ((used & (1u << j)) != 0u) w[j] = exp(hs[j] - sb);
+            if ((used & (1u << j)) != 0u) w[j] = exp(sE[lid * V4_EV + j] - sb);
         vb[rec + 13] = packUnorm4x8(w);
 
-        if ((pc.mode & V4M_FINAL) != 0) {   // V3's level-0 records (v3BlkIdx at level 0); its grid may have one more column / row: a copy of the last
+        if ((pc.mode & V4M_FINAL) != 0) {
+            // for v4_edge: the tree here (at T = 1 the result stands in), .n = 1: something fixed on the screen is near (the static mask's cells, the memory)
+            float s8 = 0.0;
+            [[unroll]] for (int i = 0; i < 9; i++) {
+                const ivec2 q8 = clamp(b + ivec2(i % 3, i / 3) - 1, ivec2(0), ivec2(s8W(), s8H()) - 1);
+                s8 = max(s8, uintBitsToFloat(ax[s8Off() + q8.y * s8W() + q8.x]));
+            }
+            v4PutFit(v4Tc(o, L, dir, b), V4Fit(top ? v : t.v, t.A, top ? v4Iso(16.0) : t.S, s8 > 0.0 || fixMax > 0.5 || (pc.mode & V4M_STILL) != 0 ? 1.0 : 0.0));
+            // V3's level-0 records (v3BlkIdx at level 0); its grid may have one more column / row: a copy of the last
             const int x1 = b.x == L.gw - 1 ? pc.bw - 1 : b.x, y1 = b.y == L.gh - 1 ? pc.bh - 1 : b.y, nb = pc.bw * pc.bh;
             for (int y = b.y; y <= y1; y++)
                 for (int xx = b.x; xx <= x1; xx++) {
@@ -221,7 +238,7 @@ void main() {
                     V4Mix m = v4MixInit(f.v);
                     v4MixAdd(m, f, 8.0 * bsz, 1.0);
                     if (!top) v4MixAdd(m, t, 16.0 * bsz, 1.0);
-                    if (v4CurOk(dir)) v4MixAdd(m, v4CurFit(dir, xc), float(max(pc.fw, pc.fh)), 1.0);
+                    if (cam) v4MixAdd(m, cf, float(max(pc.fw, pc.fh)), 1.0);
                     f = v4MixEnd(m);
                 }
                 v4PutFit(v4Nd(o, l & 1, dir, v4NodeOff(L, k) + a.y * g.x + a.x), f);

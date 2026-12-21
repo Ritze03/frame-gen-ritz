@@ -384,15 +384,21 @@ void main() {
             vec4 rA = vec4(0.0), rB = vec4(0.0);   // (o, hole, u, 0) of A and B: bilinear too (a ramp of a few px, not a step at the flow grid)
 #if defined(V4)
             vec2 bj[4];   // the records' blur vectors
+            float bMax = 0.0;
 #endif
             for (int j = 0; j < 4; j++) {
                 const int o = tf + 4 * (fc[j].y * pc.fw + fc[j].x);
                 gA += bw[j] * unpackHalf2x16(floatBitsToUint(fl[o]));
                 gB += bw[j] * unpackHalf2x16(floatBitsToUint(fl[o + 1]));
+#if defined(V4)
+                const vec4 ra = unpackUnorm4x8(floatBitsToUint(fl[o + 2])), rb = unpackUnorm4x8(floatBitsToUint(fl[o + 3]));
+                rA += bw[j] * ra;
+                rB += bw[j] * rb;
+                bj[j] = vec2(ra.w, rb.w) * 16.0 - 8.0;
+                bMax = max(bMax, dot(bj[j], bj[j]));
+#else
                 rA += bw[j] * unpackUnorm4x8(floatBitsToUint(fl[o + 2]));
                 rB += bw[j] * unpackUnorm4x8(floatBitsToUint(fl[o + 3]));
-#if defined(V4)
-                bj[j] = vec2(unpackUnorm4x8(floatBitsToUint(fl[o + 2])).w, unpackUnorm4x8(floatBitsToUint(fl[o + 3])).w) * 16.0 - 8.0;
 #endif
             }
             gA *= fsc;
@@ -402,7 +408,7 @@ void main() {
             // the blur vector: the records' are axes, so each takes the sign that agrees with the one of the largest weight times squared length (a record
             // without blur decodes to about (0.03, 0.03): its direction is chance)
             vec2 b = vec2(0.0);
-            {
+            if (bMax > 0.1) {   // (v3_project stores no blur shorter than 0.5 px)
                 int j0 = 0;
                 for (int j = 1; j < 4; j++)
                     if (bw[j] * dot(bj[j], bj[j]) > bw[j0] * dot(bj[j0], bj[j0])) j0 = j;

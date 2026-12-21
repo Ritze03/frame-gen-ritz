@@ -41,7 +41,22 @@ int main() {
         CHECK(v4Nd(o, 1, 1, o.Qn - 1) + 12 == o.kt, "nd end");
         CHECK(v4Mm(1, q[0] * q[1] - 1) + 2 == o.rw, "memory end");
         CHECK(v4ElI(1, q[0] * q[1] - 1) + 1 == v4Mm(0, 0), "ellipse end");
-        printf("%5dx%-5d T=%d words=%d\n", q[0], q[1], T, o.kt + Z.w * Z.h);
+        const V4Lv L1 = v4Lv(1);
+        CHECK(o.tc == o.kt + Z.w * Z.h, "kt end");
+        printf("%5dx%-5d T=%d words=%d\n", q[0], q[1], T, v4Tc(o, L1, 1, ivec2(L1.gw - 1, L1.gh - 1)) + 10);
+        for (int l = 1; l <= T; l++) {   // v4Need: half of the window weight inside the level, texel by texel
+            const V4Lv L = v4Lv(l);
+            for (int by : {0, 1, L.gh / 2, L.gh - 2, L.gh - 1}) for (int bx : {0, 1, L.gw / 2, L.gw - 2, L.gw - 1}) {
+                if (bx < 0 || by < 0) continue;
+                int n = 0;
+                for (int y = -4; y < 8; y++) for (int x = -4; x < 8; x++) {
+                    const int px = 4 * bx + x, py = 4 * by + y, cx = (x + 4) / 4, cy = (y + 4) / 4;
+                    if (px >= 0 && py >= 0 && px < L.w && py < L.h) n += (2 - abs(cx - 1)) * (2 - abs(cy - 1));
+                }
+                CHECK((int)v4Need(L, ivec2(bx, by)) == max(n / 2, 32), "need %dx%d block %d %d: %d", L.w, L.h, bx, by, n);
+                CHECK(n >= 32 || min(L.w, L.h) < 8, "a block that can never be measured: %dx%d block %d %d: %d", L.w, L.h, bx, by, n);
+            }
+        }
     }
     // 2. ellipse: pack / unpack
     double worst = 0;
@@ -105,7 +120,7 @@ int main() {
     // 6. the block search's cost words and sub-pixel fit
     { const uvec4 h = v4Ham(uvec4(0u, 5u, V4_INV, 7u), uvec4(15u, 5u, 1u, V4_INV));
       CHECK(h.x == 0x10004u && h.y == 0x10000u && h.z == 0u && h.w == 0u, "cost words");
-      CHECK(v4Cost((127u << 16) | 1u) == 1.f && std::abs(v4Cost((256u << 16) | 4096u) - 0.5f) < 1e-6f && v4Cost((256u << 16) | 8192u) == 1.f, "cost"); }
+      CHECK(v4Cost((127u << 16) | 1u, 128u) == 1.f && v4Cost((96u << 16) | 96u, 48u) < 0.04f && std::abs(v4Cost((256u << 16) | 4096u, 128u) - 0.5f) < 1e-6f && v4Cost((256u << 16) | 8192u, 128u) == 1.f, "cost"); }
     { auto fit = [](auto f, float lim, float scale, vec2 centre) { float c[9]; float cb = 2; for (int i = 0; i < 9; i++) { c[i] = f(float(i % 3 - 1), float(i / 3 - 1)); cb = min(cb, c[i]); } return v4FitPatch(c, cb, centre, lim, scale); };
       auto para = [](float k) { return [k](float x, float y) { return 0.1f + k * ((x - .3f) * (x - .3f) + (y + .2f) * (y + .2f)); }; };
       const V4Mo a = fit(para(0.1f), 0.75f, 2.f, vec2(5, -3)), b = fit(para(0.2f), 0.75f, 2.f, vec2(5, -3));

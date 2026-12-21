@@ -1,10 +1,11 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
 // MotionVersion::V4 (gpu/V4.md section 5): one motion per flow px from the block motions of level 1. Each pixel chooses, by the picture and by the support
 // of the 4 nearest blocks, one of at most 6 candidate motions of its surroundings (so that motion edges follow object edges; different motions are never
 // averaged), refines it by one Gauss-Newton step and writes how uncertain it is and in which direction.
-// Reads: the block results and records of level 1 (PB, BK), the tree of level pc.lvl = min(T, 2), the memory's screen-fixed evidence, feat[0] and the raw
-// colour of level 0, G.sum (the brightness gain). Writes: FD[dir], MAP[dir] (the cost byte, as v3_dense; v3_occl completes the word), EL[dir].
+// Reads: the block results and records of level 1 (PB, BK), the tree at the block's centre and whether anything fixed on the screen is near (TC, v4_tree), the
+// memory's screen-fixed evidence, feat[0] and the raw colour of level 0, G.sum (the brightness gain). Writes: FD[dir], MAP[dir] (the cost byte, as v3_dense; v3_occl completes the word), EL[dir].
 // Dispatch: ceil(fw / 8) x ceil(fh / 8) x 2 (z = direction), 8x8 threads = one level-1 block, one flow px per thread. pc.n = T.
 #define V3J 1
 #include "common.glsl"
@@ -40,232 +41,210 @@ layout(local_size_x = 8, local_size_y = 8) in;
 
 const int NL = 6;          // labels: 5 and the still one
 
-shared vec4 eV[36];        // 3x3 blocks x (result, 3 motions): vector at the block's centre, weight, 1 = has the tree's linear part
+// every motion here is taken at the tile's centre; .w (.z) = 1: it has the tree's linear part
+shared vec4 eV[36];        // 3x3 blocks x (result, 3 motions): vector, weight, flag
 shared vec3 eS[36];        // ... their covariances
-shared vec4 tA;            // the tree at the tile's centre: linear part,
-shared vec2 tV;            // motion,
-shared vec3 tS;            // covariance
-shared vec4 lab[NL];       // label: vector at the tile's centre, .z = 1: has the tree's linear part
-shared int nLab, iStill, added;   // label count, the still label, 1 = (0, 0) is a label of its own
+shared vec3 lab[NL];       // label: vector, flag
+shared uint key[NL];       // the palette's rounds (NL - 1 of them)
+shared vec4 spA[NL * 9];   // support of a label by one of the 3x3 blocks: largest weight, sum of the weights w, sum of w (label - motion)
+shared vec3 spP[NL * 9];   // ... sum of w covariance
 shared uint tm[NL * 144];  // per label, tile with a margin of 2: packHalf2x16(signed difference, term; -1 = none)
 shared vec4 col[144];      // source raw (Y, Cb, Cr) and detail
 shared vec2 grad[144];     // gradient of the source's Yh
 
-bool farFromAll(vec2 v, float d, int n) {
-    for (int i = 0; i < n; i++)
-        if (length(v - lab[i].xy) < d) return false;
-    return true;
-}
-
-// what the 4 nearest blocks say about a label whose motion at p is vm: s = the support, V / P = the supporting motions' mean and mean covariance
-void support(vec2 p, ivec2 tb, ivec2 grid, vec2 vm, out float s, out vec2 V, out vec3 P) {
-    const vec2 u = (p - 3.5) * 0.125, a = u - floor(u);
-    const ivec2 b0 = ivec2(floor(u));
-    float W = 0.0;
-    s = 0.0; V = vec2(0.0); P = vec3(0.0);
-    for (int k = 0; k < 4; k++) {
-        const ivec2 b = clamp(b0 + ivec2(k & 1, k >> 1), ivec2(0), grid - 1);
-        const ivec2 r = b - tb + 1;
-        const int i0 = 4 * (3 * r.y + r.x);
-        const vec2 lin = v4Lin(tA, p - v4BlkC(1, vec2(b)));
-        const float beta = ((k & 1) != 0 ? a.x : 1.0 - a.x) * ((k >> 1) != 0 ? a.y : 1.0 - a.y);
-        float best = 0.0;
-        for (int i = i0; i < i0 + 4; i++) {
-            const vec4 e = eV[i];
-            const vec2 v = e.xy + e.w * lin, d = vm - v;
-            const float w = e.z * exp(-dot(d, d) * (0.5 / (V4_SUPSD * V4_SUPSD)));
-            best = max(best, w);
-            W += beta * w;
-            V += beta * w * v;
-            P += beta * w * eS[i];
-        }
-        s += beta * best;
-    }
-    if (W > V4_SUPMIN) { V /= W; P /= W; }
-    else { V = vm; P = tS; }
+// v3FeatBil inside the frame, as one weighted sum per channel (the driver folds the half-float conversions into it)
+vec4 featBil(const V3Lv L, int fOff, int f, vec2 q) {
+    const ivec2 a = ivec2(floor(q)), b = min(a + 1, ivec2(L.w - 1, L.h - 1));
+    const vec2 k = q - vec2(a);
+    const int o = fOff + 2 * L.off + f * L.w * L.h;
+    const uvec2 t0 = pyr[o + a.y * L.w + a.x], t1 = pyr[o + a.y * L.w + b.x], t2 = pyr[o + b.y * L.w + a.x], t3 = pyr[o + b.y * L.w + b.x];
+    const float w3 = k.x * k.y, w1 = k.x - w3, w2 = k.y - w3, w0 = 1.0 - k.x - w2;
+    return w0 * vec4(unpackHalf2x16(t0.x), unpackHalf2x16(t0.y)) + w1 * vec4(unpackHalf2x16(t1.x), unpackHalf2x16(t1.y)) +
+           w2 * vec4(unpackHalf2x16(t2.x), unpackHalf2x16(t2.y)) + w3 * vec4(unpackHalf2x16(t3.x), unpackHalf2x16(t3.y));
 }
 
 void main() {
-    const int dir = int(gl_WorkGroupID.z);
-    const ivec2 lp = ivec2(gl_LocalInvocationID.xy);
-    const int lid = int(gl_LocalInvocationIndex);
-    const ivec2 tile = ivec2(gl_WorkGroupID.xy);
+    const int dir = int(gl_WorkGroupID.z), lid = int(gl_LocalInvocationIndex);
+    const ivec2 lp = ivec2(gl_LocalInvocationID.xy), tile = ivec2(gl_WorkGroupID.xy), px = tile * 8 + lp;
     const V3Lv L = v3Lv(0);
     const V4Lv L1 = v4Lv(1);
     const V4O o = v4Offsets();
-    const ivec2 grid = ivec2(L1.gw, L1.gh);
+    const ivec2 grid = ivec2(L1.gw, L1.gh), size = ivec2(L.w, L.h);
     const ivec2 tb = min(tile, grid - 1);   // (an odd flow size has one more tile column or row than level 1 has blocks)
     const vec2 xt = vec2(tile * 8) + 3.5;
+    V4Fit t;
+    vec2 dMu;
 
-    // 1: the motions of the 3x3 blocks around, and the tree
-    if (lid < 36) {
-        const int k = lid >> 2, j = lid & 3;
+    // 1: every read of the tile's motions at once (the threads above 35 repeat the last entry): the tree here, the 3x3 blocks around, the brightness gain
+    if (lid < NL) { key[lid] = 0u; lab[lid] = vec3(0.0); }
+    {
+        const int e = min(lid, 35), k = e >> 2, j = e & 3;
         const ivec2 b = clamp(tb + ivec2(k % 3, k / 3) - 1, ivec2(0), grid - 1);
-        V4Mo m;
-        float w;
-        if (j == 0) {
-            m = v4GetMo(v4Pb(o, L1, dir, b));
-            w = clamp(m.c, 0.0, 1.0);   // trust
-        } else {
-            const int bk = v4Bk(o, L1, dir, b);
-            m = v4GetMo(bk + 4 * (j - 1));
-            w = m.c < 1.0 ? unpackUnorm4x8(vb[bk + 13])[j - 1] : 0.0;
-        }
-        eV[lid] = vec4(m.v, w, 0.0);
-        eS[lid] = v4CovOf(m.L);
-    }
-    if (lid == 0) {
-        const V4Fit t = v4Tree(o, pc.lvl, dir, xt);
-        tV = t.v; tA = t.A; tS = t.S;
+        const int bk = v4Bk(o, L1, dir, b);
+        const V4Mo m = v4GetMo(j == 0 ? v4Pb(o, L1, dir, b) : bk + 4 * (j - 1));
+        const float wj = unpackUnorm4x8(vb[bk + 13])[max(j - 1, 0)];
+        t = v4GetFit(v4Tc(o, L1, dir, tb));
+        dMu = v3DMu(dir);
+        t.v += v4Lin(t.A, xt - v4BlkC(1, vec2(tb)));
+        const vec2 lin = v4Lin(t.A, xt - v4BlkC(1, vec2(b)));
+        const float f = length(m.v + lin - t.v) < 2.0 ? 1.0 : 0.0;
+        const vec4 ev = vec4(m.v + f * lin, j == 0 ? clamp(m.c, 0.0, 1.0) : m.c < 1.0 ? wj : 0.0, f);   // (the result's weight: its trust)
+        const vec3 es = v4CovOf(m.L);
+        if (lid < 36) { eV[lid] = ev; eS[lid] = es; }
     }
     barrier();
 
-    // 2: the palette of labels
-    if (lid == 0) {
-        for (int i = 0; i < 36; i++) {
-            const int k = i >> 2;
-            const vec2 d = v4BlkC(1, vec2(clamp(tb + ivec2(k % 3, k / 3) - 1, ivec2(0), grid - 1))) - xt;
-            eV[i].w = length(eV[i].xy - (tV + v4Lin(tA, d))) < 2.0 ? 1.0 : 0.0;
-        }
-        const vec2 back = xt - v4BlkC(1, vec2(tb));   // from the own block's centre (entry 16..19) to the tile's
-        int n = 1;
-        lab[0] = vec4(eV[16].xy + eV[16].w * v4Lin(tA, back), eV[16].w, 0.0);
-        for (int i = 17; i < 20; i++) {
-            const vec4 e = eV[i];
-            const vec2 v = e.xy + e.w * v4Lin(tA, back);
-            if (n < NL - 1 && e.z > 0.1 && farFromAll(v, V4_DEDUP, n)) lab[n++] = vec4(v, e.w, 0.0);
-        }
-        for (int round = 0; round < 2 && n < NL - 1; round++) {
-            float bw = -1.0;
-            vec4 bl = vec4(0.0);
-            for (int k = 0; k < 9; k++) {
-                if (k == 4) continue;
-                const vec4 e = eV[4 * k];
-                const vec2 v = e.xy + e.w * v4Lin(tA, xt - v4BlkC(1, vec2(clamp(tb + ivec2(k % 3, k / 3) - 1, ivec2(0), grid - 1))));
-                if (e.z > bw && farFromAll(v, V4_FAR, n)) { bw = e.z; bl = vec4(v, e.w, 0.0); }
-            }
-            if (bw >= 0.0) lab[n++] = bl;
-        }
-        if (n < NL - 1 && farFromAll(tV, V4_FAR, n)) lab[n++] = vec4(tV, 1.0, 0.0);
-        int still = -1;
-        for (int i = n - 1; i >= 0; i--)
-            if (length(lab[i].xy) < V4_DEDUP) still = i;
-        added = still < 0 ? 1 : 0;
-        if (still < 0) { still = n; lab[n++] = vec4(0.0); }
-        iStill = still;
-        nLab = n;
+    // 2: the palette of labels, one candidate per thread, by priority: the own result, the own motions, at most 2 neighbours' results (the surest first), the tree
+    vec3 cv = vec3(t.v, 1.0);
+    float apart = V4_FAR, pr = lid == 12 ? 0.5 : 0.0;
+    const bool nb = lid >= 4 && lid < 12;
+    if (lid < 12) {
+        const vec4 e = eV[lid < 4 ? 16 + lid : lid < 8 ? 4 * (lid - 4) : 4 * (lid - 3)];
+        cv = e.xyw;
+        pr = nb ? 1.0 + e.z : lid == 0 || e.z > 0.1 ? float(7 - lid) : 0.0;
+        if (!nb) apart = V4_DEDUP;
     }
-    barrier();
+    uint k = pr > 0.0 ? (uint(pr * 4096.0) << 8) | uint(63 - lid) : 0u;
+    int n = 0;
+    for (int nbs = 0; n < NL - 1; n++) {
+        if (k != 0u) atomicMax(key[n], k);
+        barrier();
+        const uint best = key[n];
+        if (best == 0u) break;   // (the same for the whole group)
+        if (best == k) lab[n] = cv;
+        barrier();
+        const int i = 63 - int(best & 255u);
+        if (i >= 4 && i < 12) nbs++;
+        if (best == k || length(cv.xy - lab[n].xy) < apart || (nb && nbs == 2)) k = 0u;
+    }
+    int still = -1;
+    for (int i = n - 1; i >= 0; i--)
+        if (length(lab[i].xy) < V4_DEDUP) still = i;
+    const bool added = still < 0 && t.n > 0.0;
+    if (added) still = n++;   // (its entry is zero already)
+    const int labels = n;
 
-    // 3: the tile with its margin, per pixel once and per label
+    // 3: what each block says about each label; the tile with its margin, per pixel once and per label
+    {
+        const int e = min(lid, 9 * NL - 1), i0 = 4 * (e % 9);
+        const vec2 u = lab[e / 9].xy;
+        vec4 s = vec4(0.0);
+        vec3 P = vec3(0.0);
+        [[unroll]] for (int j = 0; j < 4; j++) {
+            const vec4 q = eV[i0 + j];
+            const vec2 d = u - q.xy;
+            const float w = q.z * exp(-dot(d, d) * (0.5 / (V4_SUPSD * V4_SUPSD)));
+            s = vec4(max(s.x, w), s.y + w, s.zw + w * d);
+            P += w * eS[i0 + j];
+        }
+        if (lid < 9 * NL) { spA[lid] = s; spP[lid] = P; }
+    }
     const ivec2 to = tile * 8 - 2;
-    const ivec2 size = ivec2(L.w, L.h);
-    const vec2 dMu = v3DMu(dir);
-    int P, Bw, nLev;
-    v3Totals(P, Bw, nLev);
-    const int fOff = 2 * P;
-    const int labels = nLab;
-    for (int q = lid; q < 144; q += 64) {
-        const ivec2 x = to + ivec2(q % 12, q / 12);
-        vec4 c = vec4(0.0);
-        vec2 g = vec2(0.0);
-        if (all(greaterThanEqual(x, ivec2(0))) && all(lessThan(x, size))) {
-            c = vec4(v3RawAt(L, dir, x), v3Detail(v3FeatAt(L, fOff, dir, x)));
-            g = 0.5 * vec2(v3FeatC(L, fOff, dir, x + ivec2(1, 0)).x - v3FeatC(L, fOff, dir, x - ivec2(1, 0)).x,
-                           v3FeatC(L, fOff, dir, x + ivec2(0, 1)).x - v3FeatC(L, fOff, dir, x - ivec2(0, 1)).x);
-        }
-        col[q] = c;
-        grad[q] = g;
+    int P_, Bw, nLev;
+    v3Totals(P_, Bw, nLev);
+    const int fOff = 2 * P_;
+    [[unroll]] for (int i = 0; i < 3; i++) {   // (no branch around a read, so that the reads of all three wait together)
+        const int q = min(lid + 64 * i, 143);
+        const ivec2 x = to + ivec2(q % 12, q / 12), xc = clamp(x, ivec2(0), size - 1);
+        vec4 c = vec4(v3RawAt(L, dir, xc), v3Detail(v3FeatAt(L, fOff, dir, xc)));
+        if (x != xc) c.x = 1e6;   // outside the frame: a colour so far off that it has no weight in any window
+        const vec2 g = 0.5 * vec2(v3FeatC(L, fOff, dir, xc + ivec2(1, 0)).x - v3FeatC(L, fOff, dir, xc - ivec2(1, 0)).x,
+                                  v3FeatC(L, fOff, dir, xc + ivec2(0, 1)).x - v3FeatC(L, fOff, dir, xc - ivec2(0, 1)).x);
+        if (lid + 64 * i < 144) { col[q] = c; grad[q] = g; }
     }
-    for (int idx = lid; idx < labels * 144; idx += 64) {
-        const int m = idx / 144, q = idx % 144;
-        const ivec2 x = to + ivec2(q % 12, q / 12);
-        float r = 0.0, t = -1.0;
-        if (all(greaterThanEqual(x, ivec2(0))) && all(lessThan(x, size))) {
-            const vec2 tq = vec2(x) + lab[m].xy + lab[m].z * v4Lin(tA, vec2(x) - xt);
-            if (all(greaterThanEqual(tq, vec2(0.0))) && all(lessThanEqual(tq, vec2(size - 1)))) {
-                const vec4 a = v3FeatAt(L, fOff, dir, x), b = v3FeatBil(L, fOff, 1 - dir, tq);
-                r = a.x - dMu.y * b.x;
-                t = v3Term(a, b, dMu);
-            }
+    for (int m = 0; m < labels; m++) {
+        const vec3 lm = lab[m];
+        [[unroll]] for (int i = 0; i < 3; i++) {
+            const int q = min(lid + 64 * i, 143);
+            const ivec2 x = to + ivec2(q % 12, q / 12), xc = clamp(x, ivec2(0), size - 1);
+            const vec2 tq = vec2(x) + lm.xy + lm.z * v4Lin(t.A, vec2(x) - xt), tc = clamp(tq, vec2(0.0), vec2(size - 1));
+            const vec4 a = v3FeatAt(L, fOff, dir, xc), b = featBil(L, fOff, 1 - dir, tc);
+            const bool ok = x == xc && tq == tc;
+            const uint w = packHalf2x16(vec2(a.x - dMu.y * b.x, ok ? v3Term(a, b, dMu) : -1.0));
+            if (lid + 64 * i < 144) tm[m * 144 + q] = w;
         }
-        tm[idx] = packHalf2x16(vec2(r, t));
     }
     barrier();
 
     // 4: the pixel's choice
-    const ivec2 px = tile * 8 + lp;
     if (px.x >= pc.fw || px.y >= pc.fh) return;
-    const vec2 p = vec2(px);
-    float cw[25];   // the window's colour weights around this pixel
+    const vec2 p = vec2(px), lin = v4Lin(t.A, p - xt);
+    vec4 beta;    // the 4 nearest blocks' weights
+    ivec4 bi;     // ... and places in the 3x3
     {
-        const vec3 cen = col[(lp.y + 2) * 12 + lp.x + 2].xyz;
-        for (int j = 0; j < 5; j++)
-            for (int i = 0; i < 5; i++) cw[j * 5 + i] = v3ColourWgt(col[(lp.y + j) * 12 + lp.x + i].xyz, cen);
+        const vec2 u = (p - 3.5) * 0.125, a = u - floor(u);
+        const ivec2 r0 = ivec2(floor(u)) - tb + 1, r1 = min(r0 + 1, ivec2(2)), r = min(r0, ivec2(2));
+        beta = vec4((1.0 - a.x) * (1.0 - a.y), a.x * (1.0 - a.y), (1.0 - a.x) * a.y, a.x * a.y);
+        bi = ivec4(3 * r.y + r.x, 3 * r.y + r1.x, 3 * r1.y + r.x, 3 * r1.y + r1.x);
     }
+    float cw[25], full = 0.0;   // the window's colour weights around this pixel, and their sum: what a perfect label would have (>= 1, the pixel itself)
+    const int q0 = lp.y * 12 + lp.x;
+    {
+        const vec3 cen = col[q0 + 26].xyz;
+        [[unroll]] for (int i = 0; i < 25; i++) { cw[i] = v3ColourWgt(col[q0 + (i / 5) * 12 + i % 5].xyz, cen); full += cw[i]; }
+    }
+    int w = 0, w2 = -1;
     vec2 vm[NL];
-    float C[NL], S[NL], E[NL];
-    float det = 0.0, nz = 0.0, nm = 0.0;   // of the still label: detail, valid pixels, matching pixels
-    for (int m = 0; m < labels; m++) {
-        vm[m] = lab[m].xy + lab[m].z * v4Lin(tA, p - xt);
-        float s = 0.0, ws = 0.0, n = 0.0;
-        for (int j = 0; j < 5; j++)
-            for (int i = 0; i < 5; i++) {
-                const int q = (lp.y + j) * 12 + lp.x + i;
-                const float t = unpackHalf2x16(tm[m * 144 + q]).y;
-                if (t < 0.0) continue;
-                s += cw[j * 5 + i] * t;
-                ws += cw[j * 5 + i];
-                n += 1.0;
-                if (m == iStill && pc.hudB > 0.0) { det += col[q].w; nz += 1.0; nm += t < pc.hp[1] ? 1.0 : 0.0; }
+    float E[NL];
+    if (labels > 1) {
+        float cS = 0.0, sS = 0.0;   // the still label's cost and support
+        for (int m = 0; m < labels; m++) {
+            vm[m] = lab[m].xy + lab[m].z * lin;
+            float s = 0.0, ws = 0.0;
+            [[unroll]] for (int i = 0; i < 25; i++) {
+                const float tt = unpackHalf2x16(tm[m * 144 + q0 + (i / 5) * 12 + i % 5]).y;
+                const float k1 = tt >= 0.0 ? cw[i] : 0.0;
+                s += k1 * tt; ws += k1;
             }
-        C[m] = n >= 12.5 && ws > 0.0 ? min(s / ws, 255.0) : 255.0;
-        S[m] = 0.0;
-        E[m] = 0.0;
-        if (labels > 1) {
-            vec2 V;
-            vec3 Pm;
-            support(p, tb, grid, vm[m], S[m], V, Pm);
-            E[m] = C[m] * (1.0 / V4_TAU) - V4_LE * log(S[m] + 0.02);
+            const float c = ws >= 0.5 * full ? min(s / ws, 255.0) : 255.0;
+            const float S = dot(beta, vec4(spA[9 * m + bi.x].x, spA[9 * m + bi.y].x, spA[9 * m + bi.z].x, spA[9 * m + bi.w].x));
+            if (m == still) { cS = c; sS = S; }
+            E[m] = c * (1.0 / V4_TAU) - V4_LE * log(S + 0.02);
         }
-    }
-    if (pc.hudB > 0.0 && labels > 1) {   // the still label's bonus: evidence in this window, or the memory knows the place as fixed on the screen
-        int other = -1;
+        if (still >= 0 && pc.hudB > 0.0) {   // the still label's bonus: evidence in this window, or the memory knows the place as fixed on the screen
+            int other = -1;
+            for (int m = 0; m < labels; m++)
+                if (m != still && (other < 0 || E[m] < E[other])) other = m;
+            float det = 0.0, nz = 0.0, nm = 0.0;   // detail, valid pixels, matching pixels
+            for (int i = 0; i < 25; i++) {
+                const int q = q0 + (i / 5) * 12 + i % 5;
+                const float tt = unpackHalf2x16(tm[still * 144 + q]).y;
+                if (tt >= 0.0) { det += col[q].w; nz += 1.0; nm += tt < pc.hp[1] ? 1.0 : 0.0; }
+            }
+            const float z = nz > 0.0 ? v3HudEv(det / nz) * v3HudAbs(cS) * smoothstep(V3H_FR0, V3H_FR1, nm / nz) * v3HudGate(length(vm[other]) * float(pc.fscale)) : 0.0;
+            const float s = max(max(sS, z), smoothstep(0.5, 4.0, v4MemFixed(px)));
+            E[still] = (cS - pc.hudB * z) * (1.0 / V4_TAU) - V4_LE * log(s + 0.02);
+        }
+        for (int m = 1; m < labels; m++)
+            if (E[m] < E[w]) w = m;
         for (int m = 0; m < labels; m++)
-            if (m != iStill && (other < 0 || E[m] < E[other])) other = m;
-        const float c = C[iStill];
-        const float z = nz > 0.0 ? v3HudEv(det / nz) * v3HudAbs(c) * smoothstep(V3H_FR0, V3H_FR1, nm / nz) * v3HudGate(length(vm[other]) * float(pc.fscale)) : 0.0;
-        const float s = max(max(S[iStill], z), smoothstep(0.5, 4.0, v4MemFixed(px)));
-        E[iStill] = (c - pc.hudB * z) * (1.0 / V4_TAU) - V4_LE * log(s + 0.02);
+            if (length(vm[m] - vm[w]) > 0.5 && (w2 < 0 || E[m] < E[w2])) w2 = m;
     }
-    int w = 0;
-    for (int m = 1; m < labels; m++)
-        if (E[m] < E[w]) w = m;
-    int w2 = -1;
-    for (int m = 0; m < labels; m++)
-        if (length(vm[m] - vm[w]) > 0.5 && (w2 < 0 || E[m] < E[w2])) w2 = m;
 
     // 5: one Gauss-Newton step of the winner (r ~ g . dv: the source's gradient), its covariance and the error it will show
-    const vec2 u = vm[w];
-    float s0, W = 0.0, rr = 0.0;
-    vec2 V, gr = vec2(0.0);
-    vec3 Pm, H = vec3(0.0);
-    support(p, tb, grid, u, s0, V, Pm);
-    for (int j = 0; j < 5; j++)
-        for (int i = 0; i < 5; i++) {
-            const int q = (lp.y + j) * 12 + lp.x + i;
-            const vec2 t = unpackHalf2x16(tm[w * 144 + q]);
-            if (t.y < 0.0) continue;
-            const float k = cw[j * 5 + i];
-            const vec2 g = grad[q];
-            H += k * v4Out(g);
-            gr += k * t.x * g;
-            W += k;
-            rr += k * t.x * t.x;
-        }
+    const vec2 u = lab[w].xy + lab[w].z * lin;
+    const vec4 sa = beta.x * spA[9 * w + bi.x] + beta.y * spA[9 * w + bi.y] + beta.z * spA[9 * w + bi.z] + beta.w * spA[9 * w + bi.w];
+    vec3 Pm = beta.x * spP[9 * w + bi.x] + beta.y * spP[9 * w + bi.y] + beta.z * spP[9 * w + bi.z] + beta.w * spP[9 * w + bi.w];
+    vec2 V = u;       // the supporting motions' mean and mean covariance
+    if (sa.y > V4_SUPMIN) { V = u - sa.zw / sa.y; Pm /= sa.y; }
+    else Pm = t.S;
+    float W = 0.0, rr = 0.0, s = 0.0;
+    vec2 gr = vec2(0.0);
+    vec3 H = vec3(0.0);
+    [[unroll]] for (int i = 0; i < 25; i++) {
+        const int q = q0 + (i / 5) * 12 + i % 5;
+        const vec2 tt = unpackHalf2x16(tm[w * 144 + q]), g = grad[q];
+        const float k1 = tt.y >= 0.0 ? cw[i] : 0.0;
+        const vec2 kg = k1 * g;
+        H += vec3(kg.x * g.x, kg.x * g.y, kg.y * g.y);
+        gr += tt.x * kg;
+        W += k1; s += k1 * tt.y;
+        rr += k1 * tt.x * tt.x;
+    }
+    const float C = W >= 0.5 * full ? min(s / W, 255.0) : 255.0;
     vec2 v = vec2(0.0);
     vec3 Q = v4Iso(0.01);
-    if (w != iStill || added == 0) {
+    if (w != still || !added) {
         const float is2 = 0.5 / max(W > 0.0 ? rr / W : 0.0, 1.0);
         const vec3 A = H * is2, L0 = v4Inv(Pm + v4Iso(V4_PSD * V4_PSD)), M = A + L0;
         // (det(A + L0) term by term: det(A) of a single edge is all rounding error and must not turn negative)
@@ -282,6 +261,6 @@ void main() {
     const int pix = px.y * pc.fw + px.x;
     const int fd = pc.fdOff + dir * 2 * pc.fw * pc.fh + 2 * pix;
     fl[fd] = v.x; fl[fd + 1] = v.y;
-    ax[mapOff(dir) + pix] = uint(min(255.0, floor(8.0 * C[w] + 0.5)));
+    ax[mapOff(dir) + pix] = uint(min(255.0, floor(8.0 * C + 0.5)));
     vb[v4ElI(dir, pix)] = v4PackEl(Q, vis);
 }
