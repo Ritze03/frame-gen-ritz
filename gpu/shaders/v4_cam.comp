@@ -100,7 +100,7 @@ void main() {
     part[tid] = is ? score : -1.0;
     barrier();
     const float all4 = part[tid & ~3] + part[tid | 1] + part[tid | 2] + part[tid | 3];
-    const uint key = (tid & 3) == 0 && is ? (uint(all4 * 32768.0) << 8) | uint(63 - (tid >> 2)) : 0u;
+    const uint key = (tid & 3) == 0 && all4 > 0.0 ? (uint(all4 * 32768.0) << 8) | uint(63 - (tid >> 2)) : 0u;
     if (key != 0u) atomicMax(top1, key);
     barrier();
     if (key != 0u && key == top1)   // (none at all: the model stays zero and the fit fails the weight test below)

@@ -4,7 +4,7 @@
 // MotionVersion::V4 (gpu/V4.md section 5): one motion per flow px from the block motions of level 1. Each pixel chooses, by the picture and by the support
 // of the 4 nearest blocks, one of at most 6 candidate motions of its surroundings (so that motion edges follow object edges; different motions are never
 // averaged), refines it by one Gauss-Newton step and writes how uncertain it is and in which direction.
-// Reads: the block results and records of level 1 (PB, BK), the tree at the block's centre and whether anything fixed on the screen is near (TC, v4_tree), the
+// Reads: the block results and records of level 1 (PB, BK), the tree at the block's centre and whether the static mask is set near it (TC, v4_tree), the
 // memory's screen-fixed evidence, feat[0] and the raw colour of level 0, G.sum (the brightness gain). Writes: FD[dir], MAP[dir] (the cost byte, as v3_dense; v3_occl completes the word), EL[dir].
 // Dispatch: ceil(fw / 8) x ceil(fh / 8) x 2 (z = direction), 8x8 threads = one level-1 block, one flow px per thread. pc.n = T.
 #define V3J 1
@@ -46,6 +46,7 @@ shared vec4 eV[36];        // 3x3 blocks x (result, 3 motions): vector, weight, 
 shared vec3 eS[36];        // ... their covariances
 shared vec3 lab[NL];       // label: vector, flag
 shared uint key[NL];       // the palette's rounds (NL - 1 of them)
+shared uint anyFix;        // the memory knows a pixel of the tile as fixed on the screen
 shared vec4 spA[NL * 9];   // support of a label by one of the 3x3 blocks: largest weight, sum of the weights w, sum of w (label - motion)
 shared vec3 spP[NL * 9];   // ... sum of w covariance
 shared uint tm[NL * 144];  // per label, tile with a margin of 2: packHalf2x16(signed difference, term; -1 = none)
@@ -76,7 +77,9 @@ void main() {
     vec2 dMu;
 
     // 1: every read of the tile's motions at once (the threads above 35 repeat the last entry): the tree here, the 3x3 blocks around, the brightness gain
+    const float fix = v4MemFixed(min(px, ivec2(pc.fw, pc.fh) - 1));
     if (lid < NL) { key[lid] = 0u; lab[lid] = vec3(0.0); }
+    if (lid == 0) anyFix = 0u;
     {
         const int e = min(lid, 35), k = e >> 2, j = e & 3;
         const ivec2 b = clamp(tb + ivec2(k % 3, k / 3) - 1, ivec2(0), grid - 1);
@@ -117,10 +120,12 @@ void main() {
         if (i >= 4 && i < 12) nbs++;
         if (best == k || length(cv.xy - lab[n].xy) < apart || (nb && nbs == 2)) k = 0u;
     }
+    if (fix > 0.5) atomicOr(anyFix, 1u);   // (0.5: where the memory's bonus below begins)
+    barrier();
     int still = -1;
     for (int i = n - 1; i >= 0; i--)
         if (length(lab[i].xy) < V4_DEDUP) still = i;
-    const bool added = still < 0 && t.n > 0.0;
+    const bool added = still < 0 && (t.n > 0.0 || anyFix != 0u);
     if (added) still = n++;   // (its entry is zero already)
     const int labels = n;
 
@@ -212,7 +217,7 @@ void main() {
                 if (tt >= 0.0) { det += col[q].w; nz += 1.0; nm += tt < pc.hp[1] ? 1.0 : 0.0; }
             }
             const float z = nz > 0.0 ? v3HudEv(det / nz) * v3HudAbs(cS) * smoothstep(V3H_FR0, V3H_FR1, nm / nz) * v3HudGate(length(vm[other]) * float(pc.fscale)) : 0.0;
-            const float s = max(max(sS, z), smoothstep(0.5, 4.0, v4MemFixed(px)));
+            const float s = max(max(sS, z), smoothstep(0.5, 4.0, fix));
             E[still] = (cS - pc.hudB * z) * (1.0 / V4_TAU) - V4_LE * log(s + 0.02);
         }
         for (int m = 1; m < labels; m++)
