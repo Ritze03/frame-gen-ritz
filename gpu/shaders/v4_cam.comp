@@ -1,0 +1,8 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// MotionVersion::V4 (gpu/V4.md): stub, not built yet
+#include "common.glsl"
+#include "v3_common.glsl"
+#include "v4_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {}
