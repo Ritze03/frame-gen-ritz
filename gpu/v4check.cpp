@@ -1,0 +1,106 @@
+// CPU-only check of the maths every MotionVersion::V4 pass shares (shaders/v4_common.glsl, shaders/v4_solve.glsl; design: V4.md): the level geometry against
+// the host's rule, the buffer regions, the error-ellipse packing, the affine solver (its error bars must not claim more than it knows) and the tree query.
+// No GPU, no frames, a few milliseconds. The two headers are compiled as C++ over glm, after v4check_conv.py turned GLSL's parameter qualifiers, literals and
+// swizzles into C++.
+#include <glm/glm.hpp>
+#include <glm/gtc/packing.hpp>
+#include <vector>
+#include <cstdio>
+#include <cmath>
+#include <cstdlib>
+#include <random>
+using namespace glm;
+struct { int fw, fh, n, lvl, mode; float cx, cy; } pc;
+static std::vector<uint> vb;
+#include "v4check_gen.inc"   // shaders/v4_common.glsl + shaders/v4_solve.glsl as C++ (v4check_conv.py)
+static int fails = 0;
+#define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s: ", #c); printf(__VA_ARGS__); printf("\n"); } } while (0)
+static int rhe(double v) { return (int)std::nearbyint(v); }
+int main() {
+    std::mt19937 g(1); std::normal_distribution<float> nd(0.f, 1.f);
+    // 1. level geometry against the host's rule, regions inside the buffer and in order
+    const int sz[][2] = {{960,540},{480,270},{1920,1080},{3840,2160},{4,4},{5,7},{17,9},{90,160},{1720,720},{683,384},{7680,4320}};
+    for (auto& q : sz) {
+        pc.fw = q[0]; pc.fh = q[1]; pc.cx = q[0] * .5f; pc.cy = q[1] * .5f;
+        int w = q[0], h = q[1], off = 0, blk = 0, T = 0;
+        for (int l = 1; l < 16; l++) {
+            w = rhe(w * .5); h = rhe(h * .5);
+            V4Lv L = v4Lv(l);
+            CHECK(L.w == w && L.h == h && L.off == off && L.blk == blk, "%dx%d level %d", q[0], q[1], l);
+            off += w * h; blk += ((w + 3) / 4) * ((h + 3) / 4);
+            if (min(w, h) <= 64) { T = l; break; }
+        }
+        pc.n = T;
+        V4O o = v4Offsets();
+        V4Lv Z = v4Lv(T);
+        CHECK(o.rw < o.cd && o.cd < o.bk && o.bk < o.pb && o.pb < o.nd && o.nd < o.kt, "order");
+        CHECK(v4Tex(Z, 1, ivec2(Z.w - 1, Z.h - 1)) == o.cd - o.rw - 1, "texel end");
+        CHECK(v4Bk(o, Z, 1, ivec2(Z.gw - 1, Z.gh - 1)) + 16 == o.pb, "bk end");
+        CHECK(v4Pb(o, Z, 1, ivec2(Z.gw - 1, Z.gh - 1)) + 4 == o.nd, "pb end");
+        CHECK(v4Nd(o, 1, 1, o.Qn - 1) + 12 == o.kt, "nd end");
+        CHECK(v4Mm(1, q[0] * q[1] - 1) + 2 == o.rw, "memory end");
+        CHECK(v4ElI(1, q[0] * q[1] - 1) + 1 == v4Mm(0, 0), "ellipse end");
+        printf("%5dx%-5d T=%d words=%d\n", q[0], q[1], T, o.kt + Z.w * Z.h);
+    }
+    // 2. ellipse: pack / unpack
+    double worst = 0;
+    for (int i = 0; i < 20000; i++) {
+        const float s1 = exp2(nd(g) * 1.5f), s0 = s1 * exp2(-std::abs(nd(g))), a = 3.14159265f * (i % 997) / 997.f;
+        const vec2 ax(cos(a), sin(a)), bx(-ax.y, ax.x);
+        const vec3 S = s1 * s1 * v4Out(ax) + s0 * s0 * v4Out(bx);
+        V4El e = v4El(v4PackEl(S, 3.f));
+        const vec3 B = v4ElCov(e, 1e9f);
+        if (s1 < 60 && s0 > 0.02f) worst = max(worst, (double)(length(B - S) / length(S)));
+        CHECK(std::abs(e.vis - 3.f) < 0.07f, "vis %f", e.vis);
+    }
+    printf("ellipse: worst relative error %.3f\n", worst);
+    CHECK(worst < 0.08, "ellipse");
+    // 3. solver: an affine motion from noisy points
+    auto run = [&](int mode, int n, float sd, float out) {   // mode 0: corners, 1: only vertical lines (x known), 2: + a second motion on a share `out` of the points
+        const vec2 v0(37.f, -12.f); const vec4 A(0.03f, 0.002f, -0.004f, 0.025f);
+        const vec2 vp = v0 + vec2(4.f, 3.f);
+        const vec2 sc(64.f);
+        double err = 0, sig = 0; int N = 400;
+        for (int k = 0; k < N; k++) {
+            float e[V4_EV] = {}, th[6];
+            for (int i = 0; i < n; i++) {
+                const vec2 X(((i % 8) + .5f) / 4 - 1, ((i / 8) + .5f) / 4 - 1);
+                vec2 v = v0 + v4Lin(A, X * sc) + sd * vec2(nd(g), nd(g));
+                if (mode == 2 && i < out * n) v += vec2(25.f, 0.f);
+                vec3 L = v4Iso(1.f / (sd * sd));
+                if (mode == 1) L = vec3(1.f / (sd * sd), 0, 0);
+                v4EvPoint(e, X, v, L, 1.f);
+            }
+            V4Fit f = v4SolveArea(e, vec2(0), sc, vp, vec4(0), V4_ALPHA, th);
+            const vec2 d = f.v - v0;
+            err += mode == 1 ? d.x * d.x : dot(d, d) / 2;
+            sig += mode == 1 ? f.S.x : (f.S.x + f.S.z) / 2;
+            if (k == 0 && mode == 1) { printf("  lines only: along %.2f (prior %.2f) sd along %.2f\n", f.v.y, vp.y, sqrt(f.S.z)); CHECK(std::abs(f.v.y - vp.y) < 0.5f && f.S.z > 1.f, "aperture"); }
+        }
+        printf("  mode %d n %2d sd %.2f: rms error %.4f, claimed sd %.4f\n", mode, n, sd, sqrt(err / N), sqrt(sig / N));
+        return vec2(sqrt(err / N), sqrt(sig / N));
+    };
+    vec2 r = run(0, 64, 0.5f, 0); CHECK(r.x < 0.12f && r.y > 0.5f * r.x && r.y < 2.5f * r.x, "corners");
+    r = run(1, 64, 0.5f, 0); CHECK(r.x < 0.12f, "lines");
+    r = run(2, 64, 0.5f, 0.4f); CHECK(r.y > 0.7f * r.x, "two motions must not look sure");
+    r = run(0, 4, 0.5f, 0); CHECK(r.y > 0.5f * r.x, "few points");
+    { float e[V4_EV] = {}, th[6]; V4Fit f = v4SolveArea(e, vec2(0.3f), vec2(64.f), vec2(5, 6), vec4(.01f, 0, 0, .01f), V4_ALPHA, th);
+      printf("  no evidence: v %.3f %.3f sd %.1f\n", f.v.x, f.v.y, sqrt(f.S.x)); CHECK(std::abs(f.v.x - 5.192f) < 0.05f && f.S.x > 1e3f, "empty area = the expected motion, unsure"); }
+    // 4. the tree query: every area says the same affine motion -> exactly it, anywhere
+    pc.fw = 960; pc.fh = 540; pc.cx = 480; pc.cy = 270; pc.n = 4;
+    V4O o = v4Offsets(); V4Lv Z = v4Lv(4); vb.assign(o.kt + Z.w * Z.h, 0u);
+    const vec4 A(0.03f, 0.002f, -0.004f, 0.025f);
+    auto mot = [&](vec2 x) { return vec2(3.f, 4.f) + v4Lin(A, x - vec2(480, 270)); };
+    { V4Lv L = v4Lv(2); int off = 0;
+      for (int k = 1; k <= 3; k++) { ivec2 q = v4NodeGrid(L, k);
+        for (int y = 0; y < q.y; y++) for (int x = 0; x < q.x; x++) { V4Fit f; f.v = mot(v4NodeC(2, k, vec2(x, y))); f.A = A; f.S = v4Iso(k == 1 ? 9.f : 0.04f); f.n = 4; v4PutFit(v4Nd(o, 0, 1, off + y * q.x + x), f); }
+        CHECK(off == v4NodeOff(L, k), "node offset"); off += q.x * q.y; } }
+    float w = 0;
+    for (int i = 0; i < 500; i++) { vec2 x(std::rand() % 960, std::rand() % 540); V4Fit f = v4Tree(o, 2, 1, x); w = max(w, length(f.v - mot(x))); CHECK(f.S.x < 0.2f && f.S.x > 0.03f, "tree sd %f", f.S.x); }
+    printf("tree: worst error %.5f\n", w); CHECK(w < 1e-2f, "tree");
+    // 5. a camera record
+    vb[K_CUR] = 1; const float cam[6] = {3, .03f * 480, .002f * 270, 4, -.004f * 480, .025f * 270}; for (int i = 0; i < 6; i++) vb[K_CUR + 1 + i] = floatBitsToUint(cam[i]);
+    { V4Fit f = v4CurFit(0, vec2(100, 50)); CHECK(length(f.v - mot(vec2(100, 50))) < 1e-3f && length(f.A - A) < 1e-5f, "camera"); }
+    printf(fails ? "%d FAILED\n" : "all checks passed\n", fails);
+    return fails != 0;
+}
