@@ -1,8 +1,76 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// MotionVersion::V4 (gpu/V4.md): stub, not built yet
+// MotionVersion::V4 (gpu/V4.md section 6): the memory for the next pair, whose prev is this curr. Per flow px of curr's grid: the motion prev -> curr the
+// content had (-F10), how far it can be trusted, and the evidence that the place stands still on the screen (HUD, own weapon, own car). No colour is kept.
+// Reads FF[1], MAP[1], EL, the memory slot K_SLOT, this estimate's cameras, level 0's features, G.sum / G.sumSq and curr's raw level T. Writes the memory
+// slot 1 - K_SLOT, KT, K_CAM of that slot, K_HAVE and K_NEW. Runs beside v3_enclose and v3_decide: it reads no word they write and writes only binding 16.
+// Dispatch ceil(fw / 8) x ceil(fh / 8), 8x8 threads, one flow px per thread.
 #include "common.glsl"
 #include "v3_common.glsl"
+#include "v3_est.glsl"
+#include "v3_maps.glsl"
 #include "v4_common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
-void main() {}
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    const int s = 1 - int(vb[K_SLOT]);
+    if (p == ivec2(0)) {   // the state: this pair's camera of curr -> prev, negated (prev -> curr on curr's grid)
+        const int kc = K_CAM + 8 * s;
+        const bool ok = v4CurOk(1);
+        vb[kc] = ok ? 1u : 0u;
+        for (int k = 1; k <= 6; k++) vb[kc + k] = ok ? floatBitsToUint(-uintBitsToFloat(vb[K_CUR + 8 + k])) : 0u;
+        vb[K_HAVE] = 1u;
+        vb[K_NEW] = 1u;
+    }
+    // the luma of curr's level T: the next estimate's v4_check compares its prev with it
+    const V4Lv T = v4Lv(pc.n);
+    if (p.x < T.w && p.y < T.h) {
+        const V4O of = v4Offsets();
+        vb[of.kt + p.y * T.w + p.x] = floatBitsToUint(v4Raw(vb[of.rw + v4Tex(T, 1, p)]).x);
+    }
+    if (p.x >= pc.fw || p.y >= pc.fh) return;
+    const int N = pc.fw * pc.fh;
+    const int pix = p.y * pc.fw + p.x;
+    const int ff = pc.fdOff + 6 * N + 2 * pix;   // FF[1]
+    const vec2 F = vec2(fl[ff], fl[ff + 1]);
+
+    // trust: seen in both frames, no garbage, a low cost and a sure vector
+    const V3Map m = v3MapUnpack(ax[mapOff(1) + pix]);
+    const float sd = v4El(vb[v4ElI(1, pix)]).sd1;
+    float trust = (1.0 - v3Occ(m.e, length(F), 1.0)) * (1.0 - m.g) * (1.0 - smoothstep(6.0, 18.0, m.cost)) / (1.0 + sd * sd);
+    if (vb[K_OK] != 0u) {   // where the last prediction failed, the memory is not trusted again
+        float tOld;
+        const vec2 old = v4MemAt(vec2(p) + F, tOld);   // at the content's place in prev; should equal -F
+        const vec2 d = old + F;
+        trust *= mix(1.0, exp(-dot(d, d) * 0.125), tOld);
+    }
+
+    // screen-fixed evidence, only where the scene moves: does curr match prev better standing still than moving with the camera?
+    float E = v4MemFixed(p);
+    if (v4CurOk(1)) {
+        const vec2 cam = v4Cam(K_CUR + 8 + 1, vec2(p));
+        if (length(cam) * float(pc.fscale) > 4.0) {
+            const V3Lv L = v3Lv(0);
+            int P, Bw, nLev;
+            v3Totals(P, Bw, nLev);
+            const vec2 dm = v3DMu(1);
+            const ivec2 off = ivec2(floor(cam + 0.5)), size = ivec2(pc.fw, pc.fh);
+            float still = 0.0, moving = 0.0, n = 0.0;
+            for (int k = 0; k < 5; k++) {   // a plus
+                const ivec2 q = p + ivec2(k == 1 ? -1 : k == 2 ? 1 : 0, k == 3 ? -1 : k == 4 ? 1 : 0);
+                const ivec2 c = q + off;
+                if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size)) || any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, size))) continue;
+                const vec4 a = v3FeatAt(L, 2 * P, 1, q);
+                still += v3Term(a, v3FeatAt(L, 2 * P, 0, q), dm);
+                moving += v3Term(a, v3FeatAt(L, 2 * P, 0, c), dm);
+                n += 1.0;
+            }
+            if (n > 0.0) E = clamp(0.9 * E + clamp(0.5 * (moving - still) / n, -1.5, 1.5), -8.0, 8.0);
+        }
+    }
+
+    const int i = v4Mm(s, pix);
+    vb[i] = packHalf2x16(clamp(-F, vec2(-60000.0), vec2(60000.0)));
+    vb[i + 1] = uint(clamp(trust, 0.0, 1.0) * 255.0 + 0.5) | (uint(clamp((E + 8.0) * (255.0 / 16.0), 0.0, 255.0) + 0.5) << 8);
+}

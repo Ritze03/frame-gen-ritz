@@ -10,9 +10,14 @@
 //   workgroup-local counts into G.unsureCount (u >= 0.5 with the defaults) and G.costSum (fixed point x16 of the matching cost).
 // The raw e is stored, the ramp is applied by v3_fill and v3_project with the runtime knobs. mode bit 2 = inject (tests): BLK holds an old estimate's
 // records (the flows were injected), so amb = 0.
+// -DV4=1 (MotionVersion::V4, gpu/V4.md section 6): e is measured against the two vectors' error ellipses (v4_edge, binding 16), and amb comes from the
+// pixel's ellipse; there is no inject bit.
 #include "common.glsl"
 #include "v3_common.glsl"
 #include "v3_maps.glsl"
+#if defined(V4)
+#include "v4_common.glsl"
+#endif
 layout(local_size_x = 16, local_size_y = 16) in;
 
 const int APR = 4, TW = 16 + 2 * APR;   // 24 x 24 tile
@@ -33,6 +38,26 @@ vec2 fdBil(int dir, vec2 q) {
     return mix(mix(v00, v10, a.x), mix(v01, v11, a.x), a.y);
 }
 
+#if defined(V4)
+// Two fields may disagree by as much as their own error says: |v + w| measured in the sum of both ellipses and V3's tolerance (two sure vectors: V3's
+// e), the smallest over the bilinear vector w and the 4 it is mixed from (next to a motion edge the mix is of two motions).
+float errV4(int dir, ivec2 p, vec2 q, vec2 v, float F) {
+    const ivec2 hi = ivec2(pc.fw - 1, pc.fh - 1);
+    const float s0 = (0.6 + 0.02 * F) / 3.0;
+    const ivec2 t = clamp(ivec2(floor(q + 0.5)), ivec2(0), hi);
+    const vec3 Ci = v4Inv(v4ElCov(v4El(vb[v4ElI(dir, p.y * pc.fw + p.x)]), 4.0) + v4ElCov(v4El(vb[v4ElI(1 - dir, t.y * pc.fw + t.x)]), 4.0) + v4Iso(s0 * s0));
+    float m = v4Quad(Ci, v + fdBil(1 - dir, q));
+    const ivec2 i0 = ivec2(floor(clamp(q, vec2(0.0), vec2(hi))));
+    const int base = pc.fdOff + (1 - dir) * 2 * pc.fw * pc.fh;
+    for (int k = 0; k < 4; k++) {
+        const ivec2 c = min(i0 + ivec2(k & 1, k >> 1), hi);
+        const int a = base + 2 * (c.y * pc.fw + c.x);
+        m = min(m, v4Quad(Ci, v + vec2(fl[a], fl[a + 1])));
+    }
+    return s0 * sqrt(max(m, 0.0));
+}
+#endif
+
 // e and F of the pixel p of direction dir
 void consist(int dir, ivec2 p, out float e, out float F, out vec2 v) {
     const int N = pc.fw * pc.fh;
@@ -41,7 +66,11 @@ void consist(int dir, ivec2 p, out float e, out float F, out vec2 v) {
     const vec2 q = vec2(p) + v;
     F = length(v);
     if (q.x < -0.5 || q.y < -0.5 || q.x > float(pc.fw) - 0.5 || q.y > float(pc.fh) - 0.5) { e = 31.9; return; }
+#if defined(V4)
+    e = errV4(dir, p, q, v, F);
+#else
     e = length(v + fdBil(1 - dir, q));
+#endif
 }
 
 void main() {
@@ -90,8 +119,12 @@ void main() {
         consist(dir, p, e, F, vv);
         const int pix = p.y * pc.fw + p.x;
         const int N = pc.fw * pc.fh;
-        // amb: the level-0 block records (slot 0 of this direction), bilinear over the block centres (8 i + 3.5)
         float amb = 0.0;
+#if defined(V4)
+        const V4El el = v4El(vb[v4ElI(dir, pix)]);   // unsure by several full-resolution px, and visibly so
+        amb = smoothstep(2.0, 8.0, el.sd1 * float(pc.fscale)) * smoothstep(1.0, 4.0, el.vis);
+#else
+        // amb: the level-0 block records (slot 0 of this direction), bilinear over the block centres (8 i + 3.5)
         if ((pc.mode & 4) == 0) {
             const int gw = (pc.fw + 7) >> 3, gh = (pc.fh + 7) >> 3;
             const vec2 u = (vec2(p) - 3.5) * 0.125;
@@ -105,6 +138,7 @@ void main() {
             }
             amb = mix(mix(av[0], av[1], a.x), mix(av[2], av[3], a.x), a.y);
         }
+#endif
         const uint w0 = ax[mapOff(dir) + pix];
         const uint cost8 = w0 & 255u;
         const uint e8 = uint(min(255.0, floor(8.0 * e + 0.5)));
