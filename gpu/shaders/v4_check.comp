@@ -1,8 +1,40 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// MotionVersion::V4 (gpu/V4.md): stub, not built yet
+// MotionVersion::V4 (gpu/V4.md section 2): may the last pair's memory be used? Only if the new prev is the frame that was curr in the last estimate:
+// d = the mean over level T of |Y(frame 0) - KT| (KT = the luma of the last curr's level T as float bits, v4_keep).
+// Reads RW level T (= pc.n) of frame 0, KT and the state words; writes the state words K_SLOT, K_NEW, K_DIFF, K_OK and clears this estimate's camera
+// flags. Dispatch: 1 x 1 x 1, 256 threads.
 #include "common.glsl"
 #include "v3_common.glsl"
 #include "v4_common.glsl"
-layout(local_size_x = 8, local_size_y = 8) in;
-void main() {}
+layout(local_size_x = 256) in;
+
+#ifndef V4_SAME
+#define V4_SAME 0.25   // levels: a smaller mean difference means the same frame
+#endif
+
+shared float part[256];
+
+void main() {
+    const int lid = int(gl_LocalInvocationIndex);
+    const V4O o = v4Offsets();
+    const V4Lv L = v4Lv(pc.n);
+    const int N = L.w * L.h;
+    float s = 0.0;
+    for (int i = lid; i < N; i += 256)
+        s += abs(v4Raw(vb[o.rw + v4Tex(L, 0, ivec2(i % L.w, i / L.w))]).x - uintBitsToFloat(vb[o.kt + i]));
+    part[lid] = s;
+    barrier();
+    if (lid != 0) return;
+    float d = 0.0;
+    for (int i = 0; i < 256; i++) d += part[i];
+    d /= float(max(N, 1));
+    if (vb[K_NEW] != 0u) {   // v4_keep wrote the other slot: read that one from now on (whether or not the memory may be used)
+        vb[K_SLOT] = 1u - vb[K_SLOT];
+        vb[K_NEW] = 0u;
+    }
+    vb[K_DIFF] = floatBitsToUint(d);
+    vb[K_OK] = uint((pc.mode & V4M_MEM) != 0 && vb[K_HAVE] != 0u && d < V4_SAME);
+    vb[K_CUR] = 0u;
+    vb[K_CUR + 8] = 0u;
+}

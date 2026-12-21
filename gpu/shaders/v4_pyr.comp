@@ -1,8 +1,54 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// MotionVersion::V4 (gpu/V4.md): stub, not built yet
+// MotionVersion::V4 (gpu/V4.md section 2): the raw texels (Y, Cb, Cr) of the coarser levels, up to five levels per dispatch. Texel q of a level = the
+// mean of the 2x2 texels 2q + {0, 1} of the level below, clamped to that level's border (V3's rule, v3_pyr.comp).
+// Reads level b = pc.lvl (0: pyr, v3_planes; 5: the RW region), writes the levels b + 1 .. min(b + 5, T) of RW (T = pc.n). Dispatch (b = 0, then 5 if
+// T > 5): ceil(w_(b+1) / 16) x ceil(h_(b+1) / 16) x 2 (z = frame), workgroup 16x16: one thread per texel of level b + 1, the further levels are reduced
+// in shared memory (full precision; only the stored word is packed).
 #include "common.glsl"
 #include "v3_common.glsl"
 #include "v4_common.glsl"
-layout(local_size_x = 8, local_size_y = 8) in;
-void main() {}
+layout(local_size_x = 16, local_size_y = 16) in;
+
+shared vec3 tile[256 + 64 + 16 + 4 + 1];   // the group's tile of each level, one after the other
+
+vec3 src(V4O o, int f, ivec2 p) {   // texel of level pc.lvl
+    if (pc.lvl == 0) {
+        const uvec2 t = pyr[f * pc.fw * pc.fh + p.y * pc.fw + p.x];
+        return vec3(unpackHalf2x16(t.x), unpackHalf2x16(t.y).x);
+    }
+    return v4Raw(vb[o.rw + v4Tex(v4Lv(pc.lvl), f, p)]);
+}
+
+void main() {
+    const int lid = int(gl_LocalInvocationIndex);
+    const int f = int(gl_WorkGroupID.z);
+    const ivec2 wg = ivec2(gl_WorkGroupID.xy);
+    const V4O o = v4Offsets();
+    V4Lv D = v4Lv(pc.lvl + 1);
+    ivec2 sz = ivec2(pc.fw, pc.fh);   // size of the level below D
+    if (pc.lvl != 0) { const V4Lv S = v4Lv(pc.lvl); sz = ivec2(S.w, S.h); }
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x < D.w && p.y < D.h) {
+        const ivec2 a = 2 * p, b = min(a + 1, sz - 1);
+        const vec3 m = 0.25 * (src(o, f, a) + src(o, f, ivec2(b.x, a.y)) + src(o, f, ivec2(a.x, b.y)) + src(o, f, b));
+        tile[lid] = m;
+        vb[o.rw + v4Tex(D, f, p)] = v4PackRaw(m);
+    }
+    const int levels = min(pc.lvl + 5, pc.n) - pc.lvl;
+    for (int k = 1, from = 0; k < levels; k++) {   // uniform count (push constants)
+        barrier();
+        const int n = 16 >> k, to = from + 4 * n * n;   // this level's tile is n x n, the one below 2n x 2n
+        sz = ivec2(D.w, D.h);
+        D = v4Lv(pc.lvl + 1 + k);
+        const ivec2 q = ivec2(lid % n, lid / n), g = wg * n + q;
+        if (lid < n * n && g.x < D.w && g.y < D.h) {   // 2g is inside the level below, so the clamped texels stay in this tile
+            const ivec2 a = 2 * q, b = min(a + 1, sz - 1 - wg * (2 * n));
+            const vec3 m = 0.25 * (tile[from + a.y * 2 * n + a.x] + tile[from + a.y * 2 * n + b.x] +
+                                   tile[from + b.y * 2 * n + a.x] + tile[from + b.y * 2 * n + b.x]);
+            tile[to + lid] = m;
+            vb[o.rw + v4Tex(D, f, g)] = v4PackRaw(m);
+        }
+        from = to;
+    }
+}
