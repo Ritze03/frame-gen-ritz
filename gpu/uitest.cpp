@@ -1,6 +1,6 @@
 // uitest: validation + benchmark of framegen's static-UI protection (Settings::uiProtection).
 //   uitest check [--bgra] [--hash] [W H]     default 1280 720
-//   option --algo v1|v2|learned (every mode): the motion version (Settings::motionVersion) every run starts with (default v1)
+//   option --algo v1|v2|learned|v3|v4 (every mode): the motion version (Settings::motionVersion) every run starts with (default v1)
 //   option --v3-motion 0|1 (every mode): Settings::v3Motion of every instance (0 = V3, default; 1 = V3.5; V3 only)
 //   option --mode quality|performance (every mode): Settings::v2Mode of every run (default quality; V1 ignores it)
 //   option --zt 0|1, --guard 0|1, --net e2v5 (every mode): Settings::learnedZeroTest (default 1) / learnedStaticGuard (default 0) / learnedNet (default the library's) of every run
@@ -272,12 +272,14 @@ static uint8_t gV3Motion = 0;   // --v3-motion: Settings::v3Motion (0 = V3, 1 = 
 static Settings algo(Settings s) { s.v3Motion = gV3Motion; s.v3DetailSplit = gDetailSplit; s.v3Guard = gV3Guard; s.motionVersion = gAlgo; s.v2Mode = gMode; s.learnedZeroTest = gZt; s.learnedStaticGuard = gGuard; s.learnedNet = gNet; return s; }
 static bool algoV2() { return gAlgo == MotionVersion::V2; }
 static bool algoV2Quality() { return algoV2() && gMode == V2Mode::Quality; }
-static bool algoV3() { return gAlgo == MotionVersion::V3; }   // the skeleton of V3 (gpu/V3.md step S): a plain time-weighted blend, no motion
+static bool algoV3() { return gAlgo == MotionVersion::V3 || gAlgo == MotionVersion::V4; }   // V3, and V4, which runs in V3's frame: V3's marks
+static bool algoV4() { return gAlgo == MotionVersion::V4; }
 #else
 static Settings algo(Settings s) { return s; }
 static bool algoV2() { return false; }
 static bool algoV2Quality() { return false; }
 static bool algoV3() { return false; }
+static bool algoV4() { return false; }
 #endif
 static uint64_t fnv(const std::vector<uint8_t>& v) {
     uint64_t h = 1469598103934665603ull;
@@ -1504,7 +1506,7 @@ static int staleCheck(int W, int H) {
     Scene sc(W, H, 44, 0, 0);
     Settings s; s.uiProtection = UiProtection::Crosshair;
     s.uiBoxHeightFrac = 43.0f / H;
-    printf("stale %dx%d (%s)\n", W, H, algoV3() ? "v3" : algoV2() ? "v2" : "v1/learned");
+    printf("stale %dx%d (%s)\n", W, H, algoV4() ? "v4" : algoV3() ? "v3" : algoV2() ? "v2" : "v1/learned");
     Img ring[3];
     for (auto& r : ring) r = makeImage(W, H, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     Img out = makeImage(W, H, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
@@ -1748,7 +1750,7 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL countingGdpa(VkDevice d, const c
     if (!strcmp(name, "vkDestroyPipeline")) return (PFN_vkVoidFunction)countDestroyPipe;
     return vkGetDeviceProcAddr(d, name);
 }
-static const char* algoName(MotionVersion v) { return v == MotionVersion::V2 ? "V2" : v == MotionVersion::Learned ? "Learned" : v == MotionVersion::V3 ? "V3" : "V1"; }
+static const char* algoName(MotionVersion v) { return v == MotionVersion::V2 ? "V2" : v == MotionVersion::Learned ? "Learned" : v == MotionVersion::V3 ? "V3" : v == MotionVersion::V4 ? "V4" : "V1"; }
 // The pipelines of one motion version's group (framegen.cpp MotionGroup): V1 = 11 estimate / synth passes + 3 motion-blur passes + the wide search (radius above 6, created with the search) + the wide median histogram.
 // V2 = both V2Modes: V1's luma / down, its 2 faster estimate passes (medhist, search), the block re-pick and field clean-up (both
 // modes), Performance's morph, Quality's per-pixel field, splat, coverage and morph; no motion-blur passes (its morphs blur): 11, plus the wide search.
@@ -1757,7 +1759,9 @@ static const char* algoName(MotionVersion v) { return v == MotionVersion::V2 ? "
 // split) of the one net: 16 + 10.
 // V3 (gpu/V3.md): V1's luma, V2's static-mask pass and its own 14 passes (the page's 13 plus the top level's search) = 16 since step Y2 (13 after Y1: no
 // v3_enclose, v3_decide, v2_static); no motion-blur passes. Step F adds no pipeline (the per-format variants replace two of them).
-static int64_t versionPipes(MotionVersion v) { return v == MotionVersion::V2 ? 19 : v == MotionVersion::Learned ? 26 : v == MotionVersion::V3 ? 21 : 16; }
+// V4 (gpu/V4.md): V1's luma, v2_static, V3's planes, histograms, pyramid, enclosure and decision, its 9 own passes and the V4 builds of occlusion, fill, projection and
+// the synthesis twice (the rule and, in Rgba8 / Bgra8, the nets): 21.
+static int64_t versionPipes(MotionVersion v) { return v == MotionVersion::V2 ? 19 : v == MotionVersion::Learned ? 26 : v == MotionVersion::V3 || v == MotionVersion::V4 ? 21 : 16; }
 
 // --algo picks the version the run starts in (`from`), the other one is switched to (`to`). Frames 10 and 11 of the check scene,
 // protection Off, t = 0.5.
@@ -1775,7 +1779,7 @@ static void motionCheck(const Scene& sc) {
     printf("\n== motion version: start %s, switch to %s ==\n", algoName(from), algoName(to));
     {   // every Format runs both versions
         Settings v1, v2; v2.motionVersion = MotionVersion::V2;
-        Settings bad; bad.motionVersion = (MotionVersion)4;   // (2 = MotionVersion::Learned, 3 = V3)
+        Settings bad; bad.motionVersion = (MotionVersion)255;   // (no such version)
         expect(Interpolator::validate(v2) && !Interpolator::validate(bad), "validate accepts V2 and rejects an unknown motion version");
         const Format all[5] = {Format::Rgba8, Format::Rgb10, Format::RgbaF16, Format::Nv12, Format::P010};
         Settings mq = v2, mp = v2, mb = v2, m1 = v1;
@@ -1948,19 +1952,21 @@ static void motionCheck(const Scene& sc) {
         f.destroy();
         expect(gLivePipes == 0, "v2Mode: destroy frees every pipeline");
     }
-    if (from != MotionVersion::V3) {   // V3 (skeleton): its group is versionPipes(V3) pipelines, selectable at runtime from any version, and back
+    for (const MotionVersion v3v : {MotionVersion::V3, MotionVersion::V4}) {   // V3 and V4: a group of versionPipes() pipelines, selectable at runtime from any version, and back
+        if (from == v3v) continue;
         Settings s3 = sFrom;
-        s3.motionVersion = MotionVersion::V3;
+        s3.motionVersion = v3v;
         gLivePipes = 0;
         Interpolator f;
         InitInfo inf;
         inf.phys = phys; inf.device = dev; inf.gdpa = countingGdpa; inf.width = W; inf.height = H;
         inf.viewFormat = fmt(); inf.getMemProps = vkGetPhysicalDeviceMemoryProperties; inf.getProps2 = vkGetPhysicalDeviceProperties2; inf.settings = sFrom;
         std::vector<uint8_t> o0, o3, o4;
+        printf("    switching to %s:\n", algoName(v3v));
         expect(f.init(inf) && run(f, true, &o0), "V3: a start instance in the start version");
         const int64_t q0 = gLivePipes;
         expect(f.setSettings(s3), "V3: runtime switch to V3 accepted");
-        expect(gLivePipes - q0 == versionPipes(MotionVersion::V3), "V3: the first switch to V3 creates its pipelines (versionPipes(V3))");
+        expect(gLivePipes - q0 == versionPipes(v3v), "V3: the first switch to V3 creates its pipelines (versionPipes(V3))");
         expect(!run(f, false, nullptr) && blurRefused(f), "V3: after the switch the old estimate is gone");
         expect(run(f, true, &o3), "V3: estimate + synth");
         {   // (Y1) the synthesis moves content: the output at t = 0.5 is not the plain time-weighted blend (prev + curr + 1) >> 1 of the panning scene
@@ -2226,7 +2232,8 @@ int main(int argc, char** argv) {
             else if (!strcmp(a, "v2")) gAlgo = MotionVersion::V2;
             else if (!strcmp(a, "learned")) gAlgo = MotionVersion::Learned;
             else if (!strcmp(a, "v3")) gAlgo = MotionVersion::V3;
-            else { fprintf(stderr, "--algo v1|v2|learned|v3\n"); return 2; }
+            else if (!strcmp(a, "v4")) gAlgo = MotionVersion::V4;
+            else { fprintf(stderr, "--algo v1|v2|learned|v3|v4\n"); return 2; }
         }
         else if (!strcmp(argv[i], "--mode") && i + 1 < argc) {
             const char* a = argv[++i];
@@ -2242,7 +2249,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--hash")) hash = true;
         else pos.push_back(argv[i]);
     }
-    if (pos.empty() || (pos[0] != "check" && pos[0] != "bench" && pos[0] != "deep" && pos[0] != "track" && pos[0] != "trackbench" && pos[0] != "stale" && pos[0] != "debugview")) { fprintf(stderr, "usage: uitest check|bench|deep|track|trackbench|stale|debugview [--bgra] [--hash] [--algo v1|v2|learned|v3] [--v3-motion 0|1] [--v3-guard off|guard|v2motion] [--mode quality|performance] [--detail-split] [W H]\n"); return 2; }
+    if (pos.empty() || (pos[0] != "check" && pos[0] != "bench" && pos[0] != "deep" && pos[0] != "track" && pos[0] != "trackbench" && pos[0] != "stale" && pos[0] != "debugview")) { fprintf(stderr, "usage: uitest check|bench|deep|track|trackbench|stale|debugview [--bgra] [--hash] [--algo v1|v2|learned|v3|v4] [--v3-motion 0|1] [--v3-guard off|guard|v2motion] [--mode quality|performance] [--detail-split] [W H]\n"); return 2; }
     VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     ai.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};

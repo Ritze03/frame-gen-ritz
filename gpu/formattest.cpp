@@ -3,7 +3,7 @@
 //                               (the last pair interpolated at t = 0.5 / 0.25 / blurred), with and without UI protection
 //   formattest time [W H]       one estimate + one synth per format, GPU time per pass group (default 1920 1080)
 //   options: --separate-planes  YUV: two single-plane images instead of one multi-planar image with plane views
-//            --algo v1|v2|learned  the motion version (Settings::motionVersion), default v1. Every check runs every format in it
+//            --algo v1|v2|learned|v3|v4  the motion version (Settings::motionVersion), default v1. Every check runs every format in it
 //            --mode quality|performance  Settings::v2Mode (default quality; V1 ignores it)
 //            --v3-motion 0|1    Settings::v3Motion (0 = V3 default, 1 = V3.5) of every instance; only V3 reads it
 //            --zt 0|1, --guard 0|1, --net e2v5  Settings::learnedZeroTest (default 1) / learnedStaticGuard (default 0) / learnedNet (default the library's); only Learned reads them
@@ -48,10 +48,12 @@ static bool gZt = true, gGuard = false;            // --zt, --guard: Settings::l
 static LearnedNet gNet = Settings{}.learnedNet;   // --net e2v5: Settings::learnedNet (Learned only; default: the library's)
 static bool parseNet(const char* a) { return learnedNetFromName(a, &gNet); }
 static bool algoV2() { return gAlgo == MotionVersion::V2; }
-static bool algoV3() { return gAlgo == MotionVersion::V3; }   // the skeleton of V3 (gpu/V3.md step S): Rgba8 only, a plain blend
+static bool algoV3() { return gAlgo == MotionVersion::V3 || gAlgo == MotionVersion::V4; }   // V3, and V4, which runs in V3's frame: V3's marks
+static bool algoV4() { return gAlgo == MotionVersion::V4; }
 #else
 static bool algoV2() { return false; }
 static bool algoV3() { return false; }
+static bool algoV4() { return false; }
 #endif
 static uint64_t fnv(const std::vector<uint8_t>& v, uint64_t h = 1469598103934665603ull) {
     for (uint8_t b : v) { h ^= b; h *= 1099511628211ull; }
@@ -915,7 +917,7 @@ static void checkFormat(Enc e, const Scene& sc, double psnrRgba8, const std::vec
     if (!formatSupported(e)) { printf("    SKIP: the device cannot sample + store this format\n"); return; }
 #ifndef FORMATTEST_NO_MOTION
     if (algoV2() || algoV3()) {   // V2 and V3 run every format: no Format rule, and a V1 instance of this format switches to them at runtime
-        const MotionVersion mv = algoV3() ? MotionVersion::V3 : MotionVersion::V2;
+        const MotionVersion mv = algoV3() ? gAlgo : MotionVersion::V2;
         InitInfo info = baseInfo(e, W, H, Settings{});
         Format f;
         formatOf(info.viewFormat, &f);
@@ -1251,12 +1253,12 @@ static void apiChecks(int W, int H) {
         printf("    sizeError at the device's limits (- = fits):\n");
         const uint32_t sz[][2] = {{7680, 4320}, {8192, 8192}, {12288, 12288}, {16384, 16384}, {16385, 16}};
         bool fits8k = true, refused = true;
-        for (int v = 0; v < 3; v++)
+        for (int v = 0; v < 4; v++)
             for (uint32_t fs : {1u, 2u, 4u}) {
                 Settings st;
                 st.flowScale = fs;
 #ifndef FORMATTEST_NO_MOTION
-                st.motionVersion = v == 2 ? MotionVersion::V3 : v ? MotionVersion::V2 : MotionVersion::V1;
+                st.motionVersion = v == 3 ? MotionVersion::V4 : v == 2 ? MotionVersion::V3 : v ? MotionVersion::V2 : MotionVersion::V1;
 #endif
                 Interpolator fg2;
                 InitInfo ii = baseInfo(Enc::Rgba8, 64, 64, st);
@@ -1264,7 +1266,7 @@ static void apiChecks(int W, int H) {
                 ii.settings.motionVersion = st.motionVersion;
 #endif
                 if (!fg2.init(ii)) { expect(false, "init 64 x 64"); continue; }
-                printf("      %s fs%u:", v == 2 ? "V3" : v ? "V2" : "V1", fs);
+                printf("      %s fs%u:", v == 3 ? "V4" : v == 2 ? "V3" : v ? "V2" : "V1", fs);
                 for (auto& z : sz) {
                     const char* e = fg2.sizeError(z[0], z[1]);
                     printf("  %ux%u %s", z[0], z[1], e ? (strstr(e, "maxImageDimension2D") ? "image" : strstr(e, "BufferRange") ? "buffer" : strstr(e, "WorkGroupCount") ? "dispatch" : "other") : "-");
@@ -1313,7 +1315,8 @@ int main(int argc, char** argv) {
             else if (!strcmp(a, "v2")) gAlgo = MotionVersion::V2;
             else if (!strcmp(a, "learned")) gAlgo = MotionVersion::Learned;
             else if (!strcmp(a, "v3")) gAlgo = MotionVersion::V3;
-            else { fprintf(stderr, "--algo v1|v2|learned|v3\n"); return 2; }
+            else if (!strcmp(a, "v4")) gAlgo = MotionVersion::V4;
+            else { fprintf(stderr, "--algo v1|v2|learned|v3|v4\n"); return 2; }
         }
         else if (!strcmp(argv[i], "--mode") && i + 1 < argc) {
             const char* a = argv[++i];
@@ -1327,7 +1330,7 @@ int main(int argc, char** argv) {
 #endif
         else pos.push_back(argv[i]);
     }
-    if (pos.empty() || (pos[0] != "check" && pos[0] != "time")) { fprintf(stderr, "usage: formattest check|time [--separate-planes] [--hash] [--algo v1|v2|learned|v3] [--v3-motion 0|1] [--mode quality|performance] [W H]\n"); return 2; }
+    if (pos.empty() || (pos[0] != "check" && pos[0] != "time")) { fprintf(stderr, "usage: formattest check|time [--separate-planes] [--hash] [--algo v1|v2|learned|v3|v4] [--v3-motion 0|1] [--mode quality|performance] [W H]\n"); return 2; }
     VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     ai.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
@@ -1382,7 +1385,7 @@ int main(int argc, char** argv) {
 #else
     const char* v2ModeName = "-";
 #endif
-    printf("formattest %dx%d on %s, motion version %s, v2Mode %s (YUV: %s)\n", W, H, props.deviceName, algoV2() ? "V2" : algoV3() ? "V3" : "V1",
+    printf("formattest %dx%d on %s, motion version %s, v2Mode %s (YUV: %s)\n", W, H, props.deviceName, algoV2() ? "V2" : !algoV3() ? "V1" : algoV4() ? "V4" : "V3",
            v2ModeName, separatePlanes ? "separate plane images" : "multi-planar image + plane views, falling back to separate images");
     apiChecks(W, H);
     Scene sc(W, H, 12);

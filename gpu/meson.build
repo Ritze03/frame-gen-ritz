@@ -34,6 +34,8 @@ shaders = shader_gen.process(
   'shaders/v3_synth.comp', 'shaders/v3_planes.comp', 'shaders/v3_pyr.comp', 'shaders/v3_hist.comp', 'shaders/v3_search.comp', 'shaders/v3_search_top.comp', 'shaders/v3_dense.comp', 'shaders/v3_wide.comp', 'shaders/v3_stats.comp',
   'shaders/v3_occl.comp', 'shaders/v3_fill.comp', 'shaders/v3_project.comp', 'shaders/v3_enclose.comp', 'shaders/v3_decide.comp',
   'shaders/v3_anchor.comp', 'shaders/v3_guard.comp', 'shaders/v35_reg.comp', 'shaders/v35_stats.comp', 'shaders/v35_rgn.comp',
+  'shaders/v4_pyr.comp', 'shaders/v4_code.comp', 'shaders/v4_check.comp', 'shaders/v4_coarse.comp', 'shaders/v4_search.comp', 'shaders/v4_tree.comp',
+  'shaders/v4_cam.comp', 'shaders/v4_edge.comp', 'shaders/v4_keep.comp',   # MotionVersion::V4 (gpu/V4.md)
   'shaders/debug_motion.comp', 'shaders/debug_ui.comp')   # task 136: Settings::debugView (the motion tint for V1 / Learned, the UI views); task 104: Settings::v3Guard, V2 Quality's vectors correct V3's dense field
 
 # MotionVersion::Learned's weights: gpu/ml/<run>/ (manifest.json + weights.bin, ml-fg's export unchanged) -> ml_weights.h, checked
@@ -96,6 +98,20 @@ v3b_gen = generator(glslang,
   arguments : ['-V', '--target-env', 'vulkan1.2', '--quiet', '--depfile', '@DEPFILE@',
                '-DV3B=1', '--vn', '@BASENAME@_b_spv', '-o', '@OUTPUT@', '@INPUT@'])
 v3b_shaders = v3b_gen.process('shaders/v3_synth.comp')
+# MotionVersion::V4: its builds of V3's occlusion, fill, projection and synthesis, -DV4=1, into <name>_4_spv (v3_synth_4: Rgba8 / Bgra8; the per-format variants
+# v3_synth_4_<fmt>_spv are built below), and the synthesis with the learned-blend nets, -DV4=1 -DV3B=1, into v3_synth_4b_spv. The plain builds keep their SPIR-V.
+v4_gen = generator(glslang,
+  output : '@BASENAME@_4_spv.h',
+  depfile : '@BASENAME@_4_spv.h.d',
+  arguments : ['-V', '--target-env', 'vulkan1.2', '--quiet', '--depfile', '@DEPFILE@',
+               '-DV4=1', '--vn', '@BASENAME@_4_spv', '-o', '@OUTPUT@', '@INPUT@'])
+v4_shaders = v4_gen.process('shaders/v3_occl.comp', 'shaders/v3_fill.comp', 'shaders/v3_project.comp', 'shaders/v3_synth.comp')
+v4b_gen = generator(glslang,
+  output : '@BASENAME@_4b_spv.h',
+  depfile : '@BASENAME@_4b_spv.h.d',
+  arguments : ['-V', '--target-env', 'vulkan1.2', '--quiet', '--depfile', '@DEPFILE@',
+               '-DV4=1', '-DV3B=1', '--vn', '@BASENAME@_4b_spv', '-o', '@OUTPUT@', '@INPUT@'])
+v4b_shaders = v4b_gen.process('shaders/v3_synth.comp')
 # Settings::debugView = Motion for V2 (-DDBG_V2=1, reads V2's field, binding 13) and V3 (-DDBG_V3=1, reads V3's T-field, bindings 14, 15): the same source as debug_motion
 # (V1 / Learned) with its own bindings, into debug_motion_v2_spv / debug_motion_v3_spv (Rgba8 / Bgra8; the per-format variants debug_motion_v2_<fmt>_spv are built below, rgb10 and f16 only).
 dbg_gens = []
@@ -144,9 +160,20 @@ foreach f : get_option('formats')
     depfile : '@BASENAME@_b_' + f + '_spv.h.d',
     arguments : ['-V', '--target-env', 'vulkan1.2', '--quiet', '--depfile', '@DEPFILE@',
                  '-DFG_FORMAT_' + f.to_upper() + '=1', '-DV3B=1', '--vn', '@BASENAME@_b_' + f + '_spv', '-o', '@OUTPUT@', '@INPUT@'])
+  g4 = generator(glslang,
+    output : '@BASENAME@_4_' + f + '_spv.h',
+    depfile : '@BASENAME@_4_' + f + '_spv.h.d',
+    arguments : ['-V', '--target-env', 'vulkan1.2', '--quiet', '--depfile', '@DEPFILE@',
+                 '-DFG_FORMAT_' + f.to_upper() + '=1', '-DV4=1', '--vn', '@BASENAME@_4_' + f + '_spv', '-o', '@OUTPUT@', '@INPUT@'])
+  gb4 = generator(glslang,
+    output : '@BASENAME@_4b_' + f + '_spv.h',
+    depfile : '@BASENAME@_4b_' + f + '_spv.h.d',
+    arguments : ['-V', '--target-env', 'vulkan1.2', '--quiet', '--depfile', '@DEPFILE@',
+                 '-DFG_FORMAT_' + f.to_upper() + '=1', '-DV4=1', '-DV3B=1', '--vn', '@BASENAME@_4b_' + f + '_spv', '-o', '@OUTPUT@', '@INPUT@'])
   variant_shaders += [g.process(colour_srcs), g.process(v2_colour_srcs), g.process(ml_colour_srcs), g.process(v3_colour_srcs), gl.process(v3l_colour_srcs)]
+  variant_shaders += [g4.process('shaders/v3_synth.comp')]
   if f == 'rgb10'
-    variant_shaders += [gb.process(v3l_colour_srcs)]   # learned blend (-DV3B=1) in rgb10 only so far
+    variant_shaders += [gb.process(v3l_colour_srcs), gb4.process('shaders/v3_synth.comp')]   # learned blend (-DV3B=1) in rgb10 only so far
   endif
   if f == 'rgb10' or f == 'f16'
     foreach v : ['v2', 'v3']
@@ -165,7 +192,7 @@ foreach f : get_option('formats')
 endforeach
 
 # The library only needs the Vulkan headers: every device function is loaded through gdpa.
-framegen_lib = static_library('framegen', 'framegen.cpp', shaders, wide_shaders, wide2_shaders, v3j_shaders, v35_shaders, v3l_shaders, v3b_shaders, dbg_shaders, variant_shaders, ml_weights,
+framegen_lib = static_library('framegen', 'framegen.cpp', shaders, wide_shaders, wide2_shaders, v3j_shaders, v35_shaders, v3l_shaders, v3b_shaders, v4_shaders, v4b_shaders, dbg_shaders, variant_shaders, ml_weights,
   dependencies : vulkan.partial_dependency(compile_args : true, includes : true))
 framegen_dep = declare_dependency(link_with : framegen_lib, include_directories : include_directories('.'))
 
@@ -186,6 +213,19 @@ executable('blurtest', 'blurtest.cpp', blend_bench, dependencies : [framegen_dep
 png = dependency('libpng', required : false)
 if png.found()
   executable('mltest', 'mltest.cpp', dependencies : [framegen_dep, vulkan, png])
+endif
+
+# CPU-only: the maths every MotionVersion::V4 pass shares (shaders/v4_*.glsl compiled as C++ over glm: v4check_conv.py, v4check.cpp). Needs glm.
+glm = dependency('glm', required : false)
+if glm.found()
+  v4_headers = ['shaders/v4_common.glsl', 'shaders/v4_solve.glsl']   # (in this order)
+  if fs.exists('shaders/v4_fit.glsl')
+    v4_headers += 'shaders/v4_fit.glsl'
+  endif
+  v4check_gen = custom_target('v4check_gen', input : v4_headers, output : 'v4check_gen.inc', depend_files : 'v4check_conv.py',
+    command : [python, '-I', files('v4check_conv.py'), '@OUTPUT@', '@INPUT@'])
+  v4check = executable('v4check', 'v4check.cpp', v4check_gen, dependencies : glm, override_options : ['cpp_std=gnu++20', 'warning_level=0'], cpp_args : '-w')
+  test('v4check', v4check)
 endif
 
 # CPU-only: frame-generation pacing (pacing.h) and the motion-blur window. No GPU, no Vulkan.

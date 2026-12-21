@@ -2,12 +2,15 @@
 // rendered on the CPU (the two real frames, and the true in-between frame R_t for any t); V3's estimated flows (recordDebugV3) and its
 // in-between frames (recordSynth) are measured against them, once with V3's own estimate and once with the exact flows injected
 // (recordDebugV3Inject).
-//   v3test [--size WxH] [--fs 1|2|4] [--scene NAME|all] [--t T1,T2,..] [--report-only] [--selfcheck] [--colour-window] [--detail-split] [--blend 0..kV3BlendMax] [--guard off|guard|v2motion] [--v3-motion 0|1] [--list]
+//   v3test [--size WxH] [--fs 1|2|4] [--scene NAME|all] [--t T1,T2,..] [--report-only] [--selfcheck] [--colour-window] [--detail-split] [--blend 0..kV3BlendMax] [--guard off|guard|v2motion] [--v3-motion 0|1] [--algo v3|v4] [--list]
 //     --colour-window   Settings::v3ColourWindow on (hook (j)); the pass marks stay the same (information with the hook on)
 //     --detail-split    Settings::v3DetailSplit on (hook (l)); the marks stay the same (information with the hook on)
 //     --blend N         Settings::v3Blend 0..kV3BlendMax (learned blend, experimental; 1 Fluidity, 2 Consistency); the marks stay the same (information)
 //     --v3-motion N     Settings::v3Motion 0 (V3, default) | 1 (V3.5: the regularised motion field); the marks stay the same (information with 1)
 //     --guard MODE      Settings::v3Guard off (default) | guard | v2motion (task 104); the marks stay the same (information with it on)
+//     --algo v4         the same scenes with MotionVersion::V4 in place of V3 (flows and in-between frames against the same marks, which were measured for V3).
+//                       Left out, being V3's own: everything with injected flows (recordDebugV3Inject: the exact-flow path, the readback, border), the v3Motion switching and
+//                       the stats check counts as information only.
 //     --size   frame size (default 1920x1080). The scenes' lengths (shifts, layer sizes) are those of 1080p scaled by min(W/1920, H/1080);
 //              the texture (wavelengths 4..128 px) is not.
 //     --fs     flowScale (1, 2 or 4; default 2)
@@ -656,6 +659,7 @@ static std::vector<uint8_t> oracleBlend(const Scene& sc, const std::vector<uint8
 static bool gDiag = false;
 static bool gColourWindow = false;   // --colour-window
 static bool gDetailSplit = false;    // --detail-split
+static bool gV4 = false;             // --algo v4: MotionVersion::V4 (no injected flows)
 static int gMotion = 0;              // --v3-motion N: Settings::v3Motion (0 = V3, 1 = V3.5)
 static int gBlend = 0;               // --blend N: Settings::v3Blend (learned blend, experimental)
 static framegen::V3Guard gGuard = framegen::V3Guard::Off;   // --guard
@@ -1010,6 +1014,11 @@ int main(int argc, char** argv) {
         else if (a == "--colour-window") gColourWindow = true;
         else if (a == "--detail-split") gDetailSplit = true;
         else if (a == "--v3-motion" && i + 1 < argc) gMotion = atoi(argv[++i]);
+        else if (a == "--algo" && i + 1 < argc) {
+            const std::string v = argv[++i];
+            if (v != "v3" && v != "v4") { fprintf(stderr, "--algo v3|v4\n"); return 2; }
+            gV4 = v == "v4";
+        }
         else if (a == "--blend" && i + 1 < argc) gBlend = atoi(argv[++i]);
         else if (a == "--guard" && i + 1 < argc) {
             const std::string g = argv[++i];
@@ -1020,7 +1029,7 @@ int main(int argc, char** argv) {
         }
         else if (a == "--hud" && i + 1 < argc) gHud = (float)atof(argv[++i]);
         else if (a == "--list") list = true;
-        else { fprintf(stderr, "usage: v3test [--size WxH] [--fs 1|2|4] [--scene shift|zoom|rotate|layers|fade|stripes|border|decide|motion|all] [--t T1,T2,..] [--report-only] [--selfcheck] [--diag] [--errmap PREFIX] [--colour-window] [--detail-split] [--blend N] [--guard off|guard|v2motion] [--v3-motion 0|1] [--list]\n"); return 2; }
+        else { fprintf(stderr, "usage: v3test [--size WxH] [--fs 1|2|4] [--scene shift|zoom|rotate|layers|fade|stripes|border|decide|motion|all] [--t T1,T2,..] [--report-only] [--selfcheck] [--diag] [--errmap PREFIX] [--colour-window] [--detail-split] [--blend N] [--guard off|guard|v2motion] [--v3-motion 0|1] [--algo v3|v4] [--list]\n"); return 2; }
     }
     if ((fs != 1 && fs != 2 && fs != 4) || W < 16 || H < 16) { fprintf(stderr, "--fs 1|2|4, --size at least 16x16\n"); return 2; }
     for (double t : ts) if (!(t > 0.0 && t < 1.0)) { fprintf(stderr, "--t: times in (0, 1)\n"); return 2; }
@@ -1075,7 +1084,7 @@ int main(int argc, char** argv) {
     framegen::InitInfo info;
     info.phys = phys; info.device = dev; info.gdpa = vkGetDeviceProcAddr; info.width = W; info.height = H;
     info.viewFormat = VK_FORMAT_R8G8B8A8_UNORM; info.getMemProps = vkGetPhysicalDeviceMemoryProperties; info.getProps2 = vkGetPhysicalDeviceProperties2;
-    info.settings.motionVersion = framegen::MotionVersion::V3;
+    info.settings.motionVersion = gV4 ? framegen::MotionVersion::V4 : framegen::MotionVersion::V3;
     info.settings.flowScale = (uint32_t)fs;
     info.settings.v3ColourWindow = gColourWindow;
     info.settings.v3DetailSplit = gDetailSplit;
@@ -1148,8 +1157,8 @@ int main(int argc, char** argv) {
         }
         gFg.setSettings(info.settings);
     }
-    if (which == "all" || which == "border") borderScenes(info.settings, a, b, o, W, H);
-    if (which == "all" || which == "motion") motionSwitch(info, a, b, o, W, H);
+    if (!gV4 && (which == "all" || which == "border")) borderScenes(info.settings, a, b, o, W, H);
+    if (!gV4 && (which == "all" || which == "motion")) motionSwitch(info, a, b, o, W, H);
     for (const Scene& sc : scenes) {
         const Flows F = exactFlows(sc, fs);
         const std::vector<uint8_t> prev = renderFrame(sc, 0.0), curr = renderFrame(sc, 1.0);
@@ -1168,7 +1177,7 @@ int main(int argc, char** argv) {
 
         // ---- (iii) injected flows come back bit-exact (FD)
         Run inj;
-        const bool injOk = runV3(a, b, o, ts, &fb, inj);
+        const bool injOk = !gV4 && runV3(a, b, o, ts, &fb, inj);
         bool rtOk = false;
         if (injOk) {
             const size_t n8 = N * 8;
@@ -1191,8 +1200,8 @@ int main(int argc, char** argv) {
             for (uint8_t v : s1) h1 += v;
             const bool okHid = h0 == 0 && h1 == 0;
             printf("(i) warp err F10 %.2f (%zu px) F01 %.2f (%zu px) %s | (ii) R0==prev,R1==curr %s, prev side at t=0 / curr side at t=1 hidden: %zu / %zu %s | (iii) inject readback bit-exact %s\n",
-                   e10, n10, e01, n01, okWarp ? "ok" : "FAIL", okR0 ? "ok" : "FAIL", h0, h1, okHid ? "ok" : "FAIL", rtOk ? "ok" : "FAIL");
-            selfFails += !okWarp + !okR0 + !okHid + !rtOk;
+                   e10, n10, e01, n01, okWarp ? "ok" : "FAIL", okR0 ? "ok" : "FAIL", h0, h1, okHid ? "ok" : "FAIL", gV4 ? "n/a (V4)" : rtOk ? "ok" : "FAIL");
+            selfFails += !okWarp + !okR0 + !okHid + (!gV4 && !rtOk);
             for (double t : ts) {   // (iv) the oracle blend against R_t: mean <= 1.0 (the threshold of V3's injected path must be reachable on these textures)
                 const BetStat s = betweenStat(oracleBlend(sc, prev, curr, t), renderFrame(sc, t), hiddenMask(sc, t));
                 printf("                                  (iv) oracle gather blend vs R_t at t=%.2f: mean %.2f p99 %.2f <=3 levels %.1f%% (non-hidden %.1f%%) %s\n", t, s.mean, s.p99, s.le3, s.frac, s.mean <= 1.0 ? "ok" : "FAIL");
@@ -1239,7 +1248,7 @@ int main(int argc, char** argv) {
                     char msg[600];
                     const bool ok = statsCheck(sc, F, G, est.L.nLevels, msg, sizeof msg);
                     printf("%-20s stats check: %s   %s\n", nm.c_str(), msg, ok ? "PASS" : "FAIL");
-                    verdict(ok, true);
+                    verdict(ok, !gV4);   // (V3's own counters: V4 writes the camera words only)
                 }
             }
             {   // the ambiguity measure of the level-0 blocks (the level-1 probes' result), over the visible blocks: share above 0.5, and the same over the blocks whose vector is right
@@ -1307,7 +1316,7 @@ int main(int argc, char** argv) {
         for (size_t k = 0; k < ts.size(); k++) {
             const std::vector<uint8_t> ref = renderFrame(sc, ts[k]);
             const std::vector<uint8_t> hid = hiddenMask(sc, ts[k]);
-            for (int path = 0; path < 2; path++) {
+            for (int path = 0; path < (gV4 ? 1 : 2); path++) {
                 const Run& r = path ? inj : est;
                 if (!(path ? injOk : estOk) || r.out.size() <= k) { printf("%-20s inbetween %s t=%.2f: the run failed\n", nm.c_str(), path ? "exact flows" : "estimated  ", ts[k]); verdict(false, true); continue; }
                 const BetStat s = betweenStat(r.out[k], ref, hid);
@@ -1397,8 +1406,10 @@ int main(int argc, char** argv) {
                 verdict(teeth, true);
             }
         }
-        printf("%-20s inject readback (FD == the injected flows, bit-exact): %s\n", nm.c_str(), rtOk ? "PASS" : "FAIL");
-        verdict(rtOk, true);
+        if (!gV4) {
+            printf("%-20s inject readback (FD == the injected flows, bit-exact): %s\n", nm.c_str(), rtOk ? "PASS" : "FAIL");
+            verdict(rtOk, true);
+        }
         destroyHostBuf(fb);
     }
     vkDeviceWaitIdle(dev);

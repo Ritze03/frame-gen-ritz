@@ -80,6 +80,22 @@
 #include "v35_reg_spv.h"
 #include "v35_stats_spv.h"
 #include "v35_rgn_spv.h"      // Settings::v3Motion = 1 (V3.5): the block field regularisation
+// MotionVersion::V4 (gpu/V4.md): its own estimate passes, the V4 builds of V3's occlusion, fill and projection (-DV4=1) and of the synthesis (read colour: a variant
+// per format, probed per format below, -DV3B=1 = the learned-blend nets)
+#include "v4_pyr_spv.h"
+#include "v4_code_spv.h"
+#include "v4_check_spv.h"
+#include "v4_coarse_spv.h"
+#include "v4_search_spv.h"
+#include "v4_tree_spv.h"
+#include "v4_cam_spv.h"
+#include "v4_edge_spv.h"
+#include "v4_keep_spv.h"
+#include "v3_occl_4_spv.h"
+#include "v3_fill_4_spv.h"
+#include "v3_project_4_spv.h"
+#include "v3_synth_4_spv.h"
+#include "v3_synth_4b_spv.h"
 // MotionVersion::Learned: its passes and the nets' weights (gpu/ml/embed_weights.py), probed as a set: a host build that does not
 // generate them gets Learned refused with a reason. Only its duplicate test (ml_dup) and its static guard (ml_guard) read colour and
 // have format variants (probed per format below).
@@ -138,6 +154,14 @@
 #include "v3_synth_b_rgb10_spv.h"   // Settings::v3Blend in rgb10 (-DFG_FORMAT_RGB10=1 -DV3B=1); a host build without it runs the rule
 #endif
 #include "v3_planes_rgb10_spv.h"
+#if __has_include("v3_synth_4_rgb10_spv.h")
+#define FG_HAVE_V4_RGB10 1
+#include "v3_synth_4_rgb10_spv.h"
+#endif
+#if __has_include("v3_synth_4b_rgb10_spv.h")
+#define FG_HAVE_V4B_RGB10 1
+#include "v3_synth_4b_rgb10_spv.h"
+#endif
 #endif
 // f16: all its variant headers are generated together (gpu/meson.build `formats` option), so one probe stands for the set.
 #if __has_include("luma_f16_spv.h")
@@ -175,6 +199,10 @@
 #include "v3_synth_f16_spv.h"
 #include "v3_synth_l_f16_spv.h"
 #include "v3_planes_f16_spv.h"
+#if __has_include("v3_synth_4_f16_spv.h")
+#define FG_HAVE_V4_F16 1
+#include "v3_synth_4_f16_spv.h"
+#endif
 #endif
 // nv12: all its variant headers are generated together (gpu/meson.build `formats` option), so one probe stands for the set.
 #if __has_include("luma_nv12_spv.h")
@@ -214,6 +242,10 @@
 #include "v3_synth_nv12_spv.h"
 #include "v3_synth_l_nv12_spv.h"
 #include "v3_planes_nv12_spv.h"
+#if __has_include("v3_synth_4_nv12_spv.h")
+#define FG_HAVE_V4_NV12 1
+#include "v3_synth_4_nv12_spv.h"
+#endif
 #endif
 // p010: all its variant headers are generated together (gpu/meson.build `formats` option), so one probe stands for the set.
 #if __has_include("luma_p010_spv.h")
@@ -253,6 +285,10 @@
 #include "v3_synth_p010_spv.h"
 #include "v3_synth_l_p010_spv.h"
 #include "v3_planes_p010_spv.h"
+#if __has_include("v3_synth_4_p010_spv.h")
+#define FG_HAVE_V4_P010 1
+#include "v3_synth_4_p010_spv.h"
+#endif
 #endif
 // Settings::debugView (task 136), each build probed as a set (a host build that does not list them gets the view refused by setSettings, not a build error): Rgba8 / Bgra8 plain,
 // rgb10 and f16 per format (Nv12 / P010 draw nothing and have none).
@@ -299,13 +335,14 @@ struct Spv { const uint32_t* code = nullptr; size_t size = 0; };
 #define SPV(n) Spv{n##_spv, sizeof(n##_spv)}
 // The format-specific shaders of one Format (the others - motion estimate - are the same for every format).
 struct ColourSpv { Spv luma, error, resolve, fallback, uiDetect, uiBoxUpdate, uiInpaint, uiPatch, blurError, blurResolve, uiInpaintC, uiPatchC, uiV2Update, uiV2Fill,
-    v2Morph, v2MorphS, v2QMorph, v2QMorphS, mlDup, mlGuard, v3Synth, v3Planes, v3SynthL, v3SynthB,
+    v2Morph, v2MorphS, v2QMorph, v2QMorphS, mlDup, mlGuard, v3Synth, v3Planes, v3SynthL, v3SynthB, v4Synth, v4SynthB,
     dbgMotion, dbgMotionV2, dbgMotionV3, dbgUi; };   // (Settings::debugView: the motion tint of V1 / Learned, V2, V3 and the UI views; empty = this build has none)
 #define COLOUR_SET(f) ColourSpv{SPV(luma##f), SPV(error##f), SPV(resolve##f), SPV(fallback##f), SPV(ui_detect##f), \
     SPV(ui_box_update##f), SPV(ui_inpaint##f), SPV(ui_patch##f), SPV(blur_error##f), SPV(blur_resolve##f), Spv{}, Spv{}, \
     SPV(ui_v2_update##f), SPV(ui_v2_lumafill##f), Spv{}, Spv{}, Spv{}, Spv{}}
 #define V2_SET(c, f) (c.v2Morph = SPV(v2_morph##f), c.v2MorphS = SPV(v2_morph_s##f), c.v2QMorph = SPV(v2_qmorph##f), c.v2QMorphS = SPV(v2_qmorph_s##f))
 #define V3_SET(c, f) (c.v3Synth = SPV(v3_synth##f), c.v3Planes = SPV(v3_planes##f), c.v3SynthL = SPV(v3_synth_l##f))   // (V3's two colour passes: the raw planes and the synthesis)
+#define V4_SET(c, f) (c.v4Synth = SPV(v3_synth_4##f))   // (MotionVersion::V4's synthesis; it shares V3's planes pass)
 #define ML_SET(c, f) (c.mlDup = SPV(ml_dup##f), c.mlGuard = SPV(ml_guard##f))
 #define DBG_SET(c, f) (c.dbgMotion = SPV(debug_motion##f), c.dbgMotionV2 = SPV(debug_motion_v2##f), c.dbgMotionV3 = SPV(debug_motion_v3##f), c.dbgUi = SPV(debug_ui##f))
 // false = this format's variants were not built into the library (meson option `formats`)
@@ -313,6 +350,7 @@ bool colourSpv(Format f, ColourSpv& c) {
     switch (f) {
     case Format::Rgba8:
         c = COLOUR_SET(); V2_SET(c, ); V3_SET(c, ); c.v3SynthB = SPV(v3_synth_b);   // (v3Blend: Rgba8 / Bgra8 and Rgb10; the other formats keep it empty = the rule)
+        V4_SET(c, ); c.v4SynthB = SPV(v3_synth_4b);
 #ifdef FG_HAVE_DBG
         DBG_SET(c, );
 #endif
@@ -334,6 +372,12 @@ bool colourSpv(Format f, ColourSpv& c) {
 #ifdef FG_HAVE_V3B_RGB10
         c.v3SynthB = SPV(v3_synth_b_rgb10);
 #endif
+#ifdef FG_HAVE_V4_RGB10
+        V4_SET(c, _rgb10);
+#endif
+#ifdef FG_HAVE_V4B_RGB10
+        c.v4SynthB = SPV(v3_synth_4b_rgb10);
+#endif
 #endif
 #ifdef FG_HAVE_DBG_RGB10
         DBG_SET(c, _rgb10);
@@ -352,6 +396,9 @@ bool colourSpv(Format f, ColourSpv& c) {
 #ifdef FG_HAVE_V3_F16
         V3_SET(c, _f16);
 #endif
+#ifdef FG_HAVE_V4_F16
+        V4_SET(c, _f16);
+#endif
 #ifdef FG_HAVE_DBG_F16
         DBG_SET(c, _f16);
 #endif
@@ -369,6 +416,9 @@ bool colourSpv(Format f, ColourSpv& c) {
 #ifdef FG_HAVE_V3_NV12
         V3_SET(c, _nv12);
 #endif
+#ifdef FG_HAVE_V4_NV12
+        V4_SET(c, _nv12);
+#endif
         return true;
 #endif
 #ifdef FG_HAVE_P010
@@ -383,6 +433,9 @@ bool colourSpv(Format f, ColourSpv& c) {
 #ifdef FG_HAVE_V3_P010
         V3_SET(c, _p010);
 #endif
+#ifdef FG_HAVE_V4_P010
+        V4_SET(c, _p010);
+#endif
         return true;
 #endif
     default: return false;
@@ -392,6 +445,7 @@ inline bool isYuv(Format f) { return f == Format::Nv12 || f == Format::P010; }
 const char* const kDbgNotBuilt = "the Settings::debugView shader variants of this format (debug_motion, debug_motion_v2, debug_motion_v3, debug_ui) are not built into the library";
 const char* const kV2NotBuilt = "the MotionVersion::V2 shader variants of this format (v2_morph, v2_morph_s, v2_qmorph, v2_qmorph_s) are not built into the library";
 const char* const kV3NotBuilt = "the MotionVersion::V3 shader variants of this format (v3_planes, v3_synth, v3_synth_l) are not built into the library";
+const char* const kV4NotBuilt = "the MotionVersion::V4 shader variants of this format (v3_planes, v3_synth with -DV4=1) are not built into the library";
 const char* const kMlNotBuilt = "the MotionVersion::Learned shaders of this format (ml_dup, ml_reduce, ml_pyr, ml_match, ml_conv, ml_out, ml_zero, ml_guard) or its weights (ml_weights.h, gpu/ml/embed_weights.py) are not built into the library";
 const char* const kMlFlowScale = "MotionVersion::Learned needs flowScale 2 (its nets were trained at 2)";
 constexpr int groups4(int c) { return (c + 3) / 4; }
@@ -526,6 +580,8 @@ static_assert(sizeof(V3PC) == sizeof(PC), "V3PC is pushed over PC's range");
 const float kV3HudK = 0.7f;
 const float kV3HudP[5] = {1.0f, 3.0f, 1.5f, 4.0f, 10.0f};
 enum V3Mode : int { V3M_GAUSS = 1, V3M_DETAIL = 2, V3M_DUMP = 8, V3M_BLEND_SHIFT = 4 };   // (bits 4..7: Settings::v3Blend, <= kV3BlendMax <= 15)   // synth mode bits (shaders/v3_common.glsl)
+// pc.mode bits of MotionVersion::V4's estimate passes: a mirror of V4M_* in shaders/v4_common.glsl
+enum V4Mode : int { V4M_MEM = 2, V4M_TOP = 4, V4M_FINAL = 8, V4M_UP = 16 };
 // MotionVersion::Learned's duplicate test: FGR's own, proto/harness.py DUP_DIFF (and gpu/compare.py): a pair whose mean over the
 // pixels of the channel-mean |a - c| is at most this many 8-bit levels is a duplicate ("re-encoded duplicate frames differ by up to
 // ~0.5"). The net is skipped there and the field is zero (shaders/ml_dup.comp).
@@ -628,6 +684,8 @@ enum Pipe { P_LUMA, P_DOWN, P_MEDHIST, P_MEDHIST_WIDE, P_SEARCH, P_SEARCH_WIDE, 
             P_V3_SEARCH_TOP,   // (E1: the top level's exhaustive search, its own pipeline: its shared patch must not cost the other levels' occupancy)
             P_V3_ANCHOR, P_V3_GUARD,   // (task 104, Settings::v3Guard: created with the V2 estimate passes P_DOWN / P_V2_MEDHIST* / P_V2_SEARCH* / P_V2_REPICK / P_V2_CLEAN / P_V2_QFIELD in V3's group)
             P_V35_REG, P_V35_DENSE, P_V35_STATS, P_V35_RGN, P_V35_SEARCH,   // (Settings::v3Motion = 1, V3.5: created only while it is on, v35Ensure)
+            // MotionVersion::V4 (gpu/V4.md): its own estimate passes, the -DV4=1 builds of V3's occlusion, fill, projection and synthesis
+            P_V4_PYR, P_V4_CODE, P_V4_CHECK, P_V4_COARSE, P_V4_SEARCH, P_V4_TREE, P_V4_CAM, P_V4_EDGE, P_V4_OCCL, P_V4_FILL, P_V4_KEEP, P_V4_PROJECT, P_V4_SYNTH, P_V4_SYNTH_B,
             P_COUNT };
 // The match and conv pipelines exist per activation storage (half: Settings::learnedHalf, specialization constant ML_HALF); convs per
 // shape (0 = first, 14 -> w; 1 = hidden, w -> w; 2 = last, w -> 2) and, but the last, whole or split (one output group per
@@ -650,7 +708,7 @@ struct Level { int w, h, bw, bh, offA, offC, fS, fM; };
 // Learned: V1's luma, synthesis and motion-blur pipelines plus its own (P_ML_*); its buffers (MLB_*) are the net's state and
 // activations (sized for the selected net, grown when a wider one is selected); the weights of both nets (Impl::mlWeights) are
 // size-independent and created with the pipelines.
-static const int kMotionVersions = 4;   // MotionVersion::V1, V2, Learned, V3
+static const int kMotionVersions = 5;   // MotionVersion::V1, V2, Learned, V3, V4
 // MotionGroup::bufs of V2: binding 13 (vec2): the cleaned block field, the fitted finest field (bw x bh each), Quality's per-pixel
 // field (fw x fh); binding 14 (uint): Quality's claims, own claims and coverage (4 x fw x fh, shaders/v2_quality.glsl)
 enum { V2B_FIELD, V2B_QUAL, V2B_COUNT };
@@ -664,11 +722,18 @@ enum { V3B_PYR, V3B_AUX, V3B_FLOW, V3B_COUNT };
 // Settings::v3Guard: V2's two estimate buffers (the V2B_FIELD and V2B_QUAL layouts of V2's group), held in V3's own group beside the three above
 // while the setting has been on (appended to V3's MotionGroup::bufs: 5 buffers then, 3 before)
 enum { V3B_GFIELD = V3B_COUNT, V3B_GQUAL, V3B_GCOUNT };
+// MotionGroup::bufs of V4: V3's three in V3's exact sizes and layout, then its state buffer (binding 16, shaders/v4_common.glsl; sized by v4Layout)
+enum { V4B_STATE = V3B_COUNT, V4B_COUNT };
 struct MotionGroup {
     VkPipeline pipes[P_COUNT]{};
     VkPipeline blurPipes[B_COUNT_]{};
     std::vector<UiBuf> bufs;   // size-dependent buffers of this version only (V1: none; V2: V2B_*), freed with the size like buf[]
     bool live = false;         // created (the pipelines; the buffers whenever a size is held)
+    // V3 / V4, about this group's own buffers. v3Fresh: just created (zeroed by the next estimate, so nothing reads stale memory), v3Dirty: the latest estimate
+    // holds injected flows (the next normal estimate zeroes them), v3Ns: the T-field slots V3B_FLOW holds (Y1: grown, with a copy of the estimate, by the first
+    // blurred record that needs more)
+    bool v3Fresh = false, v3Dirty = false;
+    uint32_t v3Ns = 1;
 };
 
 // The device limits a frame size must fit (InitInfo::getProps2; without it the guarantees of every Vulkan device, except the
@@ -779,6 +844,32 @@ static V3Layout v3Layout(uint32_t W, uint32_t H, uint32_t flowScale) {
     return L;
 }
 
+// MotionVersion::V4's layout of a size (gpu/V4.md section 1): the levels 1 .. T below the flow grid (level l = half of level l - 1, V3's rule; T = the first level
+// whose short side is <= 64) and the words of the state buffer. Must match v4Lv() / v4Offsets() of shaders/v4_common.glsl word for word.
+struct V4Layout {
+    int T = 1;
+    int w[16]{}, h[16]{}, gw[16]{}, gh[16]{};   // index = level (1 .. T): size and 4x4 block grid
+    uint64_t words = 0;
+};
+static V4Layout v4Layout(uint32_t W, uint32_t H, uint32_t flowScale) {
+    V4Layout L;
+    const int fw = rintHalfEven(W * (1.0 / flowScale)), fh = rintHalfEven(H * (1.0 / flowScale));
+    int w = fw, h = fh;
+    uint64_t Qt = 0, Qb = 0;
+    for (int l = 1;; l++) {
+        w = rintHalfEven(w * 0.5); h = rintHalfEven(h * 0.5);
+        L.T = l; L.w[l] = w; L.h[l] = h; L.gw[l] = (w + 3) / 4; L.gh[l] = (h + 3) / 4;
+        Qt += (uint64_t)w * h;
+        Qb += (uint64_t)L.gw[l] * L.gh[l];
+        if (std::min(w, h) <= 64 || l == 15) break;
+    }
+    uint64_t Qn = 0;   // the tree's areas of the classes 1 .. 3 over level 1's block grid
+    for (int k = 1; k <= 3; k++) Qn += (uint64_t)((L.gw[1] + (1 << k) - 1) >> k) * ((L.gh[1] + (1 << k) - 1) >> k);
+    // state, ellipses 2 N, memory 4 N, raw and codes 4 Qt, block records and results 40 Qb, tree areas 48 Qn, the kept luma of level T
+    L.words = 64 + 6 * (uint64_t)fw * fh + 4 * Qt + 40 * Qb + 48 * Qn + (uint64_t)L.w[L.T] * L.h[L.T];
+    return L;
+}
+
 // Null if a W x H frame fits the device under these settings (the selected motion version's buffers and dispatches), else why not.
 // Below kMinSize the flow resolution degenerates (W or H = 1 -> size-0 buffers). The largest buffers grow with W * H / flowScale^2
 // (V2 Quality's claims and coverage, V1's motion-blur field scratch), the widest dispatch with W / 8 (and V2's static-mask cells).
@@ -790,14 +881,16 @@ static const char* sizeLimitError(uint32_t W, uint32_t H, const Settings& s, con
     const uint64_t fwh = (uint64_t)L.fw * L.fh, cells = (uint64_t)((L.fw + 7) / 8) * ((L.fh + 7) / 8);
     uint64_t big = std::max({(uint64_t)L.lumaWords * 4, (uint64_t)L.fieldEntries * 8, (uint64_t)(64 + (W + 3) / 4 * (uint64_t)H) * 4});
     uint64_t gx = (W + 7) / 8, gy = (H + 7) / 8;
-    if (s.motionVersion == MotionVersion::V3) {
+    const bool v4 = s.motionVersion == MotionVersion::V4;
+    if (s.motionVersion == MotionVersion::V3 || v4) {
         // V3 owns three buffers (the pyramid, the aux words, the flow records; no V1 blur scratch: its blur is its synthesis) and its widest
         // dispatches are v3_synth (W / 8), v3_dense ((fw + 4) / 8) and v3_search (the widest block grid); v3_wide / v3_project use z <= 16
         const V3Layout V = v3Layout(W, H, s.flowScale);
         big = std::max({big, V.pyrBytes(), V.auxBytes(), V.flowBytes(1)});
+        if (v4) big = std::max(big, v4Layout(W, H, s.flowScale).words * 4);   // V4 adds its state buffer; its dispatches are narrower than these
         gx = std::max<uint64_t>(gx, (uint64_t)(V.fw + 4 + 7) / 8);
         for (int l = 0; l < V.n; l++) gx = std::max<uint64_t>(gx, V.gw[l]);
-        if (lim.wg[2] < 16) return "a dispatch of MotionVersion::V3 exceeds the device's maxComputeWorkGroupCount in z (16 needed)";
+        if (lim.wg[2] < 16) return v4 ? "a dispatch of MotionVersion::V4 exceeds the device's maxComputeWorkGroupCount in z (16 needed)" : "a dispatch of MotionVersion::V3 exceeds the device's maxComputeWorkGroupCount in z (16 needed)";
     } else if (s.motionVersion == MotionVersion::V2) {
         big = std::max({big, ((uint64_t)L.lv[0].bw * L.lv[0].bh * 2 + fwh) * 8, (fwh * 5 + 3 * cells) * 4});
         gx = std::max(gx, (cells + 7) / 8);   // v2_enclose.comp: 8 cells per workgroup, one row of workgroups
@@ -846,6 +939,8 @@ struct Interpolator::Impl {
     bool motionEnsure();
     bool v35Ensure();    // Settings::v3Motion = 1: V3.5's pipelines in V3's group (created the first time it is on)
     bool guardEnsure();   // Settings::v3Guard: V2's estimate pipelines + buffers in V3's group
+    uint32_t v4Off = 0;   // setDebugV4's bits
+    bool v4Ensure();      // ... and the V3 pipelines they need, in V4's group
     bool motionSized(MotionGroup& g);
     void motionFree(MotionGroup& g);
     // motion blur (recordSynthBlur): own push-constant layout over the same set layout, 3 pipelines (per motion version, in
@@ -894,14 +989,14 @@ struct Interpolator::Impl {
     void mlGuard(VkCommandBuffer cb, float t, float motionK, int pf, int cnt0, int nCnt);
     void mlEstimate(VkCommandBuffer cb);
     bool v2Synth(VkCommandBuffer cb, Frame srcP, Frame srcC, Frame curr, Frame out, const float* ts, int n, bool gauss);
-    // MotionVersion::V3 (gpu/V3.md). v3Fresh: its buffers were just created (zeroed by the next estimate, so nothing reads stale memory),
-    // v3Dirty: the latest estimate holds injected flows (the next normal estimate zeroes them: the skeleton writes none of its own),
-    // v3inj: set around recordEstimate by recordDebugV3Inject.
+    // MotionVersion::V3 (gpu/V3.md) and V4 (gpu/V4.md), which runs in V3's frame: V3's buffers, passes and synthesis. v3inj: set around recordEstimate by
+    // recordDebugV3Inject (V3 only).
     struct V3Inject { VkBuffer buf; VkDeviceSize f01, f10; };
-    bool v3Fresh = false, v3Dirty = false;
-    uint32_t v3Ns = 1;   // the T-field slots V3B_FLOW holds (Y1: grown, with a copy of the estimate, by the first blurred record that needs more)
     const V3Inject* v3inj = nullptr;
     bool mv3() const { return set.motionVersion == MotionVersion::V3; }
+    bool mv4() const { return set.motionVersion == MotionVersion::V4; }
+    bool v3Like() const { return mv3() || mv4(); }
+    MotionGroup& mg3() { return mo[(int)(mv4() ? MotionVersion::V4 : MotionVersion::V3)]; }   // the V3-like group in use: its three V3 buffers
     void v3Reset(VkCommandBuffer cb);
     // dumpCount > 0 (recordDebugV3Weights): the synth also writes the weight stage's records of every dumpStride-th pixel, dumpCount of them, into the
     // T-field slots after the interior ones (grown to hold them)
@@ -1468,6 +1563,7 @@ bool Interpolator::init(const InitInfo& ii) {
     if (ii.settings.motionVersion == MotionVersion::V2 && !cs.v2Morph.code) { err_ = kV2NotBuilt; return false; }
     if (ii.settings.motionVersion == MotionVersion::Learned && !cs.mlDup.code) { err_ = kMlNotBuilt; return false; }
     if (ii.settings.motionVersion == MotionVersion::V3 && (!cs.v3Synth.code || !cs.v3Planes.code)) { err_ = kV3NotBuilt; return false; }
+    if (ii.settings.motionVersion == MotionVersion::V4 && (!cs.v4Synth.code || !cs.v3Planes.code)) { err_ = kV4NotBuilt; return false; }
     if (fmt == Format::RgbaF16 && ii.transfer == Transfer::Linear && !(ii.linearWhiteNits > 0.0f && ii.linearWhiteNits <= 10000.0f)) {
         err_ = "linearWhiteNits must be in (0, 10000]";
         return false;
@@ -1505,7 +1601,8 @@ bool Interpolator::init(const InitInfo& ii) {
     // YUV: 8-9 the CbCr planes of prev/curr, 10 the CbCr plane of out; 11-12 (synth sets): the V2 masks of prev / curr (ui_reject.glsl);
     // 13: MotionVersion::V2's cleaned block field, 14: V2 Quality's claims and coverage (written only to V2's sets,
     // shaders/v2_motion.glsl, v2_quality.glsl); MotionVersion::Learned's sets: 13 the net's state, 14 its activations, 15 its weights
-    // (shaders/ml_common.glsl); 16: V3's sets with Settings::v3Guard on only, V2's estimate buffer (V2B_FIELD layout) that v3_guard reads
+    // (shaders/ml_common.glsl); 16: V3's sets with Settings::v3Guard on only, V2's estimate buffer (V2B_FIELD layout) that v3_guard reads; V4's sets: its
+    // state buffer (V4B_STATE, shaders/v4_common.glsl)
     uint32_t nb = m->yuv ? 11 : 8;
     VkDescriptorSetLayoutBinding b[17]{};
     VkDescriptorType types[11] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -1717,7 +1814,7 @@ bool Interpolator::validate(const Settings& s) {
            in(s.hudBonus, 0.0f, 255.0f) && in(s.smoothBonus, 0.0f, 255.0f) && in(s.searchPenalty, 0.0f, 255.0f) &&
            s.searchRadius >= 1 && s.searchRadius <= 12 && s.searchRadiusTop >= 1 && s.searchRadiusTop <= 12 &&
            (s.flowScale == 1 || s.flowScale == 2 || s.flowScale == 4) && s.pyramidMinSide >= 16 && s.pyramidMinSide <= 256 &&
-           (uint32_t)s.uiProtection <= (uint32_t)UiProtection::CrosshairV2 && (uint32_t)s.motionVersion <= (uint32_t)MotionVersion::V3 &&
+           (uint32_t)s.uiProtection <= (uint32_t)UiProtection::CrosshairV2 && (uint32_t)s.motionVersion <= (uint32_t)MotionVersion::V4 &&
            (uint32_t)s.v2Mode <= (uint32_t)V2Mode::Performance && (uint32_t)s.v3Guard <= (uint32_t)V3Guard::V2Motion && s.v3Blend <= kV3BlendMax && s.v3Motion <= kV3MotionMax && (uint32_t)s.debugView <= (uint32_t)DebugView::UiClean && s.learnedNet == LearnedNet::E2v5 &&
            in(s.v3Smear, 0.0f, 1.0f) && in(s.v3OcclSoft, 0.25f, 4.0f) && in(s.v3Unsure, 0.25f, 4.0f) && in(s.v3SceneCut, 0.0f, 4.0f) &&
            s.blurSamples <= kBlurMaxSamples && (uint32_t)s.blurWeights <= (uint32_t)BlurWeights::Gaussian &&
@@ -1747,6 +1844,7 @@ const char* Interpolator::settingsError(const Settings& s) const {
     if (m && s.motionVersion == MotionVersion::V2 && !m->cs.v2Morph.code) return kV2NotBuilt;
     if (m && s.motionVersion == MotionVersion::Learned && !m->cs.mlDup.code) return kMlNotBuilt;
     if (m && s.motionVersion == MotionVersion::V3 && (!m->cs.v3Synth.code || !m->cs.v3Planes.code)) return kV3NotBuilt;
+    if (m && s.motionVersion == MotionVersion::V4 && (!m->cs.v4Synth.code || !m->cs.v3Planes.code)) return kV4NotBuilt;
     return m && m->W ? sizeLimitError(m->W, m->H, s, m->lim) : nullptr;   // the held size under these settings
 }
 
@@ -1814,6 +1912,7 @@ bool Interpolator::Impl::motionEnsure() {
     if (g.live) {
         if (mv3() && set.v3Motion != 0 && !v35Ensure()) return false;
         if (mv3() && set.v3Guard != V3Guard::Off && !guardEnsure()) return false;   // (Settings::v3Guard turned on: V2's estimate passes and buffers)
+        if (mv4() && !v4Ensure()) return false;
         return !W || !mlearned() || mlSized();   // (Learned: float32 activations after half ones grow the activation buffer)
     }
     // V1: the motion estimate is the same code for every format; the four colour passes of the estimate/synth set are the format's,
@@ -1869,6 +1968,30 @@ bool Interpolator::Impl::motionEnsure() {
         spv[P_V3_SYNTH_L] = {cs.v3SynthL, spec};
         spv[P_V3_SYNTH_B] = {cs.v3SynthB, spec};
     }
+    if (mv4()) {
+        // V1's luma, the V3 passes V4 runs as they are (on its own buffers), and its own; V3's other passes only for setDebugV4 (v4Ensure)
+        for (int i = P_DOWN; i <= P_LOOKUP; i++) spv[i].sp = Spv{};
+        spv[P_V2_STATIC].sp = SPV(v2_static);
+        spv[P_V3_PLANES] = {cs.v3Planes, spec};
+        spv[P_V3_PYR].sp = SPV(v3_pyr);
+        spv[P_V3_HIST].sp = SPV(v3_hist);
+        spv[P_V3_ENCLOSE].sp = SPV(v3_enclose);
+        spv[P_V3_DECIDE].sp = SPV(v3_decide);
+        spv[P_V4_PYR].sp = SPV(v4_pyr);
+        spv[P_V4_CODE].sp = SPV(v4_code);
+        spv[P_V4_CHECK].sp = SPV(v4_check);
+        spv[P_V4_COARSE].sp = SPV(v4_coarse);
+        spv[P_V4_SEARCH].sp = SPV(v4_search);
+        spv[P_V4_TREE].sp = SPV(v4_tree);
+        spv[P_V4_CAM].sp = SPV(v4_cam);
+        spv[P_V4_EDGE].sp = SPV(v4_edge);
+        spv[P_V4_OCCL].sp = SPV(v3_occl_4);
+        spv[P_V4_FILL].sp = SPV(v3_fill_4);
+        spv[P_V4_KEEP].sp = SPV(v4_keep);
+        spv[P_V4_PROJECT].sp = SPV(v3_project_4);
+        spv[P_V4_SYNTH] = {cs.v4Synth, spec};
+        spv[P_V4_SYNTH_B] = {cs.v4SynthB, spec};   // (empty = this format has no nets: the rule)
+    }
     // Learned: V1's luma, synthesis and blur, its own passes instead of V1's search; the convs specialised per layer shape and net
     // (shaders/ml_conv.comp: GI, GO, LINEAR), and the weights buffer
     struct MlSpec { int32_t gi, go, linear, got, half, ext; } mlSpec[2 * 5 + 2]{};
@@ -1910,13 +2033,14 @@ bool Interpolator::Impl::motionEnsure() {
         {SPV(blur_lookup), nullptr}, {cs.blurError, spec}, {cs.blurResolve, spec}};
     bool ok = true;
     for (int i = 0; ok && i < P_COUNT; i++) ok = !spv[i].sp.code || makePipe(spv[i].sp, layout, g.pipes[i], spv[i].sc);
-    // V2's and V3's motion blur is their synthesis pass with n samples (v2Synth, v3Synth): no blur pipelines
-    for (int i = 0; ok && set.motionVersion != MotionVersion::V2 && set.motionVersion != MotionVersion::V3 && i < B_COUNT_; i++) ok = makePipe(bspv[i].sp, blurLayout, g.blurPipes[i], bspv[i].sc);
+    // V2's, V3's and V4's motion blur is their synthesis pass with n samples (v2Synth, v3Synth): no blur pipelines
+    for (int i = 0; ok && !mv2() && !v3Like() && i < B_COUNT_; i++) ok = makePipe(bspv[i].sp, blurLayout, g.blurPipes[i], bspv[i].sc);
     ok = ok && (!W || motionSized(g));
     if (!ok) { motionFree(g); return false; }
     g.live = true;
     if (mv3() && set.v3Motion != 0 && !v35Ensure()) { motionFree(g); return false; }
     if (mv3() && set.v3Guard != V3Guard::Off && !guardEnsure()) { motionFree(g); return false; }
+    if (mv4() && !v4Ensure()) { motionFree(g); return false; }
     return true;
 }
 
@@ -1927,6 +2051,17 @@ bool Interpolator::Impl::v35Ensure() {
     const struct { Pipe p; Spv sp; } list[] = {{P_V35_REG, SPV(v35_reg)}, {P_V35_DENSE, SPV(v3_dense_35)}, {P_V35_STATS, SPV(v35_stats)}, {P_V35_RGN, SPV(v35_rgn)}, {P_V35_SEARCH, SPV(v3_search_35)}};
     for (const auto& e : list)
         if (!g.pipes[e.p] && !makePipe(e.sp, layout, g.pipes[e.p], nullptr)) return false;
+    return true;
+}
+
+// setDebugV4 (V4 selected or its group live): the V3 pipelines its bits run in place of V4's, in V4's group, as v35Ensure (bit 3 needs none).
+bool Interpolator::Impl::v4Ensure() {
+    MotionGroup& g = mo[(int)MotionVersion::V4];
+    const struct { uint32_t bit; Pipe p; Spv sp; const VkSpecializationInfo* sc; } list[] = {
+        {1, P_V35_DENSE, SPV(v3_dense_35), nullptr}, {2, P_V3_OCCL, SPV(v3_occl), nullptr}, {2, P_V3_FILL, SPV(v3_fill), nullptr},
+        {4, P_V3_PROJECT, SPV(v3_project), nullptr}, {4, P_V3_SYNTH, cs.v3Synth, spec}, {4, P_V3_SYNTH_B, cs.v3SynthB, spec}};
+    for (const auto& e : list)
+        if ((v4Off & e.bit) && !g.pipes[e.p] && (e.sp.code || e.p != P_V3_SYNTH_B) && !makePipe(e.sp, layout, g.pipes[e.p], e.sc)) return false;
     return true;
 }
 
@@ -1948,22 +2083,24 @@ bool Interpolator::Impl::guardEnsure() {
 // createSizeDependent; destroySizeDependent frees them). V1 has none of its own; V2: V2B_*.
 bool Interpolator::Impl::motionSized(MotionGroup& g) {
     if (&g == &mo[(int)MotionVersion::Learned]) return mlSized();
-    if (&g == &mo[(int)MotionVersion::V3]) {
+    const bool v4 = &g == &mo[(int)MotionVersion::V4];
+    if (&g == &mo[(int)MotionVersion::V3] || v4) {
         if (g.bufs.empty()) {
             // gpu/V3.md section 4; all three are copied out by recordDebugV3. The T-field part of V3B_FLOW is held for one interior sample (ns = 1)
             const V3Layout V = v3Layout(W, H, set.flowScale);
-            g.bufs.resize(V3B_COUNT);
+            g.bufs.resize(v4 ? (size_t)V4B_COUNT : (size_t)V3B_COUNT);
             if (allocBuf(g.bufs[V3B_PYR], V.pyrBytes(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT) && allocBuf(g.bufs[V3B_AUX], V.auxBytes(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT) &&
-                allocBuf(g.bufs[V3B_FLOW], V.flowBytes(1), VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
-                v3Fresh = true;
-                v3Ns = 1;
+                allocBuf(g.bufs[V3B_FLOW], V.flowBytes(1), VK_BUFFER_USAGE_TRANSFER_SRC_BIT) &&
+                (!v4 || allocBuf(g.bufs[V4B_STATE], v4Layout(W, H, set.flowScale).words * 4))) {
+                g.v3Fresh = true;
+                g.v3Ns = 1;
             } else {
                 for (UiBuf& b : g.bufs) freeBuf(b);
                 g.bufs.clear();
                 return false;
             }
         }
-        if (set.v3Guard != V3Guard::Off && g.bufs.size() == V3B_COUNT) {   // Settings::v3Guard: V2's estimate buffers (the sizes of V2's own, below)
+        if (!v4 && set.v3Guard != V3Guard::Off && g.bufs.size() == V3B_COUNT) {   // Settings::v3Guard: V2's estimate buffers (the sizes of V2's own, below)
             g.bufs.resize(V3B_GCOUNT);
             if (!allocBuf(g.bufs[V3B_GFIELD], ((VkDeviceSize)lv[0].bw * lv[0].bh * 2 + (VkDeviceSize)fw * fh) * 8) ||
                 !allocBuf(g.bufs[V3B_GQUAL], ((VkDeviceSize)fw * fh * 5 + (VkDeviceSize)3 * ((fw + 7) / 8) * ((fh + 7) / 8)) * 4)) {
@@ -2051,7 +2188,9 @@ Format Interpolator::format() const {
 
 bool Interpolator::v3BlendActive() const {
     ColourSpv c;
-    return m && m->mv3() && m->set.v3Blend != 0 && !m->set.v3DetailSplit && colourSpv(m->fmt, c) && c.v3SynthB.code;
+    if (!m || !m->v3Like() || m->set.v3Blend == 0 || !colourSpv(m->fmt, c)) return false;
+    if (m->mv4()) return ((m->v4Off & 4) ? c.v3SynthB : c.v4SynthB).code != nullptr;   // (V4 ignores v3DetailSplit)
+    return !m->set.v3DetailSplit && c.v3SynthB.code;
 }
 
 bool Interpolator::v3MotionActive() const {
@@ -2151,12 +2290,12 @@ bool Interpolator::recordDebugMaps(VkCommandBuffer cb, VkBuffer dst, VkDeviceSiz
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
     I.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     const MotionGroup& v2g = I.mo[(int)MotionVersion::V2];
-    if (I.mv3() && !I.mo[(int)MotionVersion::V3].bufs.empty()) {
-        // V3 in V1's slots (gpu/V3.md section 2, display only): the block slot holds F01 at the level-0 block centres (bw x bh), the pixel slot F01 at
+    if (I.v3Like() && !I.mg3().bufs.empty()) {
+        // V3 (and V4) in V1's slots (gpu/V3.md section 2, display only): the block slot holds F01 at the level-0 block centres (bw x bh), the pixel slot F01 at
         // the flow pixels (fw x fh), the mismatch slot zeros. NOT halved and not resampled to the midpoint grid (that needs a pass, the skeleton has
         // none): the vectors are full prev->curr vectors, which gpu/fgmaps.py halves for a V3 dump (header word 14 = 3).
         const V3Layout V = v3Layout(I.W, I.H, I.set.flowScale);
-        const VkBuffer fb = I.mo[(int)MotionVersion::V3].bufs[V3B_FLOW].b;
+        const VkBuffer fb = I.mg3().bufs[V3B_FLOW].b;
         const VkDeviceSize ff0 = 64 * (VkDeviceSize)V.B + 2 * (VkDeviceSize)V.N * 8;   // FF[0] in V3B_FLOW
         VkBufferCopy pc{ff0, dstOffset + L.pixOff, (VkDeviceSize)V.N * 8};
         I.CmdCopyBuffer(cb, fb, dst, 1, &pc);
@@ -2203,7 +2342,7 @@ bool Interpolator::recordDebugMaps(VkCommandBuffer cb, VkBuffer dst, VkDeviceSiz
 }
 
 bool Interpolator::debugV3Layout(DebugV3Layout& l) const {
-    if (!m || !m->W || !m->mv3() || m->lv.empty()) return false;
+    if (!m || !m->W || !m->v3Like() || m->lv.empty()) return false;
     const Impl& I = *m;
     const V3Layout V = v3Layout(I.W, I.H, I.set.flowScale);
     l = DebugV3Layout{};
@@ -2225,9 +2364,9 @@ bool Interpolator::debugV3Layout(DebugV3Layout& l) const {
 
 bool Interpolator::recordDebugV3(VkCommandBuffer cb, VkBuffer dst, VkDeviceSize dstOffset) {
     DebugV3Layout L;
-    if (!debugV3Layout(L) || m->mo[(int)MotionVersion::V3].bufs.empty()) return false;
+    if (!debugV3Layout(L) || m->mg3().bufs.empty()) return false;
     Impl& I = *m;
-    const MotionGroup& g = I.mo[(int)MotionVersion::V3];
+    const MotionGroup& g = I.mg3();
     const V3Layout V = v3Layout(I.W, I.H, I.set.flowScale);
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
     I.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
@@ -2266,7 +2405,7 @@ bool Interpolator::recordDebugV3Inject(VkCommandBuffer cb, Frame prev, Frame cur
 // interior one, every `stride`-th pixel of the raster, `count` of them (all pixels where the frame is small): V3B_FLOW grows by the slots they need
 // (the first such call), and recordDebugV3Weights copies the records out. No descriptor binding is spent on the destination (all 16 are taken).
 bool Interpolator::debugV3WeightsLayout(uint32_t maxPixels, DebugV3Weights& l) const {
-    if (!m || !m->W || !m->mv3()) return false;
+    if (!m || !m->W || !m->v3Like()) return false;
     const uint64_t P = (uint64_t)m->W * m->H;
     const uint64_t want = std::min<uint64_t>(P, maxPixels ? maxPixels : 65536);
     l.stride = (uint32_t)((P + want - 1) / want);
@@ -2294,7 +2433,15 @@ bool Interpolator::recordDebugV3Weights(VkCommandBuffer cb, Frame prev, Frame cu
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
     I.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     VkBufferCopy c{slot1, dstOffset, L.size};
-    I.CmdCopyBuffer(cb, I.mo[(int)MotionVersion::V3].bufs[V3B_FLOW].b, dst, 1, &c);
+    I.CmdCopyBuffer(cb, I.mg3().bufs[V3B_FLOW].b, dst, 1, &c);
+    return true;
+}
+
+bool Interpolator::setDebugV4(uint32_t off) {
+    if (!m || off > 15) return false;
+    const uint32_t old = m->v4Off;
+    m->v4Off = off;
+    if (m->mo[(int)MotionVersion::V4].live && !m->v4Ensure()) { m->v4Off = old; return false; }
     return true;
 }
 
@@ -2399,12 +2546,16 @@ VkDescriptorSet Interpolator::Impl::takeSet(int ring, Frame prev, Frame curr, Fr
     const MotionGroup& v3g = mo[(int)MotionVersion::V3];
     VkDescriptorBufferInfo v3b[3];
     VkDescriptorBufferInfo gb = {gbufs ? v3g.bufs[V3B_GFIELD].b : VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
-    if (mv3() && !v3g.bufs.empty() && !guardView) {   // V3's sets only
+    const MotionGroup& v3a = mg3();   // the group in use: V3's, or V4's
+    if (v3Like() && !v3a.bufs.empty() && !guardView) {   // V3's and V4's sets only
         for (uint32_t i = 0; i < 3; i++) {
-            v3b[i] = {v3g.bufs[V3B_PYR + i].b, 0, VK_WHOLE_SIZE};
+            v3b[i] = {v3a.bufs[V3B_PYR + i].b, 0, VK_WHOLE_SIZE};
             add(13 + i, BUF).pBufferInfo = &v3b[i];
         }
-        if (gbufs && this->set.v3Guard != V3Guard::Off) add(16, BUF).pBufferInfo = &gb;   // v3_guard: V2's per-pixel field
+        if (mv4()) {
+            gb.buffer = v3a.bufs[V4B_STATE].b;   // V4's state buffer
+            add(16, BUF).pBufferInfo = &gb;
+        } else if (gbufs && this->set.v3Guard != V3Guard::Off) add(16, BUF).pBufferInfo = &gb;   // v3_guard: V2's per-pixel field
     }
     if (mlearned() && mb[0].buffer && mb[1].buffer && mb[2].buffer)   // Learned's sets only
         for (uint32_t i = 0; i < 3; i++) add(13 + i, BUF).pBufferInfo = &mb[i];
@@ -2449,7 +2600,7 @@ struct Rec {
         barrier(CS, RW, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
         I.CmdFillBuffer(cb, I.buf[2], 0, words * 4, 0);
         if (claims) I.v2ResetClaims(cb);
-        if (I.mv3() && words > 1) I.v3Reset(cb);   // (V3's estimate: its state G, and the buffers of a first use)
+        if (I.v3Like() && words > 1) I.v3Reset(cb);   // (V3's / V4's estimate: its state G, and the buffers of a first use)
         I.mlUpload(cb);   // (Learned: its weights, once)
         barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, CS, RW);
         I.CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, I.layout, 0, 1, &set, 0, nullptr);
@@ -2572,6 +2723,88 @@ void recordV2Estimate(Rec& r, const std::vector<Level>& lv) {
     t.runV2(P_V2_QFIELD, v, divUp(I.fw, 8), divUp(I.fh, 8));
     t.cbar();
     t.stamp("v2 pixel field");
+}
+// MotionVersion::V4's estimate after luma, the static mask and CrosshairV2's luma fill (shared with V3): exactly gpu/V4.md section 1's order, `|` there = cbar() here.
+// V3's own passes get V3's push block as V3 records them; V4's get pc.n = T. setDebugV4's bits swap V3's passes in.
+void recordV4Estimate(Rec& r) {
+    Interpolator::Impl& I = r.I;
+    const V3Layout V = v3Layout(I.W, I.H, I.set.flowScale);
+    const V4Layout L = v4Layout(I.W, I.H, I.set.flowScale);
+    const V3PC v3 = r.v3pc();
+    V3PC v = v3;
+    v.n = L.T;
+    const int pt = I.set.flowScale == 4 ? 4 : 8;
+    r.runV3(P_V3_PLANES, v3, divUp(V.fw, pt), divUp(V.fh, pt));
+    r.runV3(P_V3_HIST, v3, divUp(V.fw, 16), divUp(V.fh, 16));
+    r.cbar();
+    r.runV3(P_V4_PYR, v, divUp(L.w[1], 16), divUp(L.h[1], 16), 2);   // levels 1 .. 5
+    if (L.T > 5) {
+        r.cbar();   // (the second dispatch reads level 5)
+        V3PC p = v;
+        p.lvl = 5;
+        r.runV3(P_V4_PYR, p, divUp(L.w[6], 16), divUp(L.h[6], 16), 2);
+    }
+    V3PC f = v3;   // the features of level 0, as V3 records them
+    f.mode = 1; f.lw = V.w[0]; f.lh = V.h[0];
+    r.runV3(P_V3_PYR, f, divUp(V.w[0], 16), divUp(V.h[0], 16), 2);
+    r.cbar();
+    r.stamp("v4 pyramid");
+    for (int l = 1; l <= L.T; l++) {
+        V3PC c = v;
+        c.lvl = l;
+        r.runV3(P_V4_CODE, c, divUp(L.w[l], 16), divUp(L.h[l], 16), 2);
+    }
+    V3PC k = v;
+    k.mode = (I.v4Off & 8) ? 0 : V4M_MEM;
+    r.runV3(P_V4_CHECK, k, 1, 1);
+    r.cbar();
+    r.stamp("v4 codes");
+    static const char* const lvNames[] = {"v4 level 1", "v4 level 2", "v4 level 3", "v4 level 4", "v4 level 5", "v4 level 6", "v4 level 7", "v4 level 8"};
+    for (int l = L.T; l >= 1; l--) {
+        V3PC s = v;
+        s.lvl = l;
+        const int top = l == L.T ? V4M_TOP : 0;
+        const bool up = l > 1 || L.T == 1;
+        if (l >= L.T - 1) {
+            s.mode = top;
+            r.runV3(P_V4_COARSE, s, divUp(L.gw[l], 2), divUp(L.gh[l], 2), 2);
+        } else {
+            s.iter = l == 1 ? 1 : 2;   // the search range R
+            r.runV3(P_V4_SEARCH, s, divUp(L.gw[l], 4), divUp(L.gh[l], 4), 2);
+        }
+        r.cbar();
+        s.iter = 0;
+        s.mode = top | (l == 1 ? V4M_FINAL : 0) | (up ? V4M_UP : 0);
+        r.runV3(P_V4_TREE, s, divUp(L.gw[l], 8), divUp(L.gh[l], 8), 2);
+        r.cbar();
+        if (up) {
+            s.mode = 0;
+            r.runV3(P_V4_CAM, s, 1, 1, 2);
+            r.cbar();
+        }
+        r.stamp(lvNames[std::min(l, 8) - 1]);
+    }
+    if (I.v4Off & 1) {
+        r.runV3(P_V35_DENSE, v3, divUp(V.fw + 4, 8), divUp(V.fh + 4, 8), 2);   // as V3.5 dispatches it
+    } else {
+        V3PC e = v;
+        e.lvl = std::min(L.T, 2);   // the tree level the pass asks
+        r.runV3(P_V4_EDGE, e, divUp(V.fw, 8), divUp(V.fh, 8), 2);
+    }
+    r.cbar();
+    r.stamp("v4 edges");
+    const bool old = (I.v4Off & 2) != 0;
+    r.runV3(old ? P_V3_OCCL : P_V4_OCCL, old ? v3 : v, divUp(V.fw, 16), divUp(V.fh, 16), 2);
+    r.cbar();
+    r.stamp("occlusion");
+    r.runV3(old ? P_V3_FILL : P_V4_FILL, old ? v3 : v, divUp(V.fw, 16), divUp(V.fh, 16), 2);
+    r.cbar();
+    r.stamp("fill");
+    r.runV3(P_V3_ENCLOSE, v3, divUp(divUp(V.fw, 8) * divUp(V.fh, 8), 64), 1);   // (enclose, decide and keep write disjoint words)
+    r.runV3(P_V3_DECIDE, v3, 1, 1);
+    r.runV3(P_V4_KEEP, v, divUp(V.fw, 8), divUp(V.fh, 8));
+    r.cbar();
+    r.stamp("decide");
 }
 }  // namespace
 
@@ -2883,7 +3116,7 @@ bool Interpolator::Impl::dbgEnsure() {
     if (set.debugView == DebugView::Motion) {
         lay = layout;
         if (mv2()) { p = D_MOTION_V2; sp = cs.dbgMotionV2; }
-        else if (mv3()) { p = D_MOTION_V3; sp = cs.dbgMotionV3; }
+        else if (v3Like()) { p = D_MOTION_V3; sp = cs.dbgMotionV3; }   // (V4: V3's T-field)
         else { p = D_MOTION; sp = cs.dbgMotion; }   // V1 and Learned: the field in buf[1]
     }
     if (dbgPipes[p]) return true;
@@ -2903,7 +3136,7 @@ void Interpolator::Impl::debugDraw(VkCommandBuffer cb, VkDescriptorSet synth, Fr
     if (!dbgOn() || nInt <= 0) return;
     Rec r(*this, cb);
     if (set.debugView == DebugView::Motion) {
-        const VkPipeline pipe = dbgPipes[mv2() ? D_MOTION_V2 : mv3() ? D_MOTION_V3 : D_MOTION];
+        const VkPipeline pipe = dbgPipes[mv2() ? D_MOTION_V2 : v3Like() ? D_MOTION_V3 : D_MOTION];
         if (!pipe) return;
         DbgPC d{};
         d.W = (int)W; d.H = (int)H; d.fw = fw; d.fh = fh; d.fscale = (int)set.flowScale;
@@ -3057,7 +3290,7 @@ bool Interpolator::recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr) {
     r.run(P_LUMA, divUp(l0.w, lt), divUp(l0.h, lt));
     r.cbar();
     r.stamp("luma");
-    if (I.mv3()) {
+    if (I.v3Like()) {
         // V3 (gpu/V3.md E2): V2's static-structure mask (v2_static.comp, unchanged) into V3B_AUX's S / s8 words, from the real frames' luma, before
         // CrosshairV2's estimate fill takes the UI out of it (so a static crosshair is seen as static). Same ordering as V2's block below.
         V3PC sv = r.v3pc();
@@ -3083,6 +3316,10 @@ bool Interpolator::recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr) {
         r.cbar();
         I.CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, I.layout, 0, 1, &set, 0, nullptr);   // the fills bound the UI set
         r.stamp("ui_fill");
+    }
+    if (I.mv4()) {
+        recordV4Estimate(r);
+        return true;
     }
     if (I.mv3()) {
         // MotionVersion::V3 (gpu/V3.md section 1, E4..E8; build step E1): planes, histograms, pyramid, the block search (top level exhaustive, two
@@ -3185,7 +3422,7 @@ bool Interpolator::recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr) {
             I.CmdCopyBuffer(cb, I.v3inj->buf, g.bufs[V3B_FLOW].b, 2, c0);
             I.CmdCopyBuffer(cb, I.v3inj->buf, g.bufs[V3B_FLOW].b, 2, c1);
             r.barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, CS, RW);
-            I.v3Dirty = true;
+            I.mg3().v3Dirty = true;
             r.stamp("inject");
         }
         V3PC dv = v;
@@ -3518,26 +3755,26 @@ bool Interpolator::Impl::v2Synth(VkCommandBuffer cb, Frame srcP, Frame srcC, Fra
 // it, the passes after it): the state G (4096 words of V3B_AUX; the estimate's counters and decisions accumulate there); the whole of V3's
 // buffers once after they were created, so that no pass or debug read ever sees uninitialised memory; and, after an injection, the flows.
 void Interpolator::Impl::v3Reset(VkCommandBuffer cb) {
-    const MotionGroup& g = mo[(int)MotionVersion::V3];
+    MotionGroup& g = mg3();
     if (g.bufs.empty()) return;
     const V3Layout V = v3Layout(W, H, set.flowScale);
-    if (v3Fresh) {
+    if (g.v3Fresh) {   // (V4's state buffer is among them: zeroed once, never again, it carries the memory from pair to pair)
         for (const UiBuf& b : g.bufs) CmdFillBuffer(cb, b.b, 0, VK_WHOLE_SIZE, 0);
-        v3Fresh = false;
-        v3Dirty = false;
+        g.v3Fresh = false;
+        g.v3Dirty = false;
         return;
     }
     CmdFillBuffer(cb, g.bufs[V3B_AUX].b, V.gOff() * 4, (VkDeviceSize)kV3GWords * 4, 0);
-    if (v3Dirty) {   // FD and FF hold the flows of an injection
+    if (g.v3Dirty) {   // FD and FF hold the flows of an injection
         CmdFillBuffer(cb, g.bufs[V3B_FLOW].b, 64 * V.B, 32 * V.N, 0);
-        v3Dirty = false;
+        g.v3Dirty = false;
     }
 }
 
 // V3: recordSynth (n = 1, t0 = t1 = t) and recordSynthBlur (n samples over [t0, t1]): v3_project (the T-field of every interior sample, flow
 // resolution) and v3_synth (full resolution, all samples averaged in registers; gpu/V3.md sections 3.14, 3.15), then the UI patch as V2's. The caller
 // has checked the pair, the rings and the UI entries. The interior samples (0 < t_k < 1, contiguous) are the ones that need a T-field slot; a
-// sample at t <= 0 / >= 1 is a real frame. A record that needs more slots than V3B_FLOW holds grows it first (a copy of the whole buffer, the
+// sample at t <= 0 / >= 1 is a real frame. V4 records the same with its own builds of both passes (and its group's buffers). A record that needs more slots than V3B_FLOW holds grows it first (a copy of the whole buffer, the
 // estimate included, into a larger one; the old buffer waits in blurGrave).
 bool Interpolator::Impl::v3Synth(VkCommandBuffer cb, Frame srcP, Frame srcC, Frame curr, Frame out, float t0, float t1, int n, bool gauss, uint32_t dumpStride, uint32_t dumpCount) {
     int lo = n, hi = -1;
@@ -3553,8 +3790,8 @@ bool Interpolator::Impl::v3Synth(VkCommandBuffer cb, Frame srcP, Frame srcC, Fra
     // T-field slots this record needs: the interior samples', and (the weights dump) the slots after them that hold dumpCount records of 28 floats
     const int dumpSlots = dumpCount ? (int)(((uint64_t)dumpCount * 112 + 16 * v3Layout(W, H, set.flowScale).N - 1) / (16 * v3Layout(W, H, set.flowScale).N)) : 0;
     const int need = nInt + dumpSlots;
-    if (need > (int)v3Ns) {
-        MotionGroup& g = mo[(int)MotionVersion::V3];
+    MotionGroup& g = mg3();
+    if (need > (int)g.v3Ns) {
         const V3Layout V = v3Layout(W, H, set.flowScale);
         const VkDeviceSize bytes = V.flowBytes((uint64_t)need);
         UiBuf nb;
@@ -3563,13 +3800,16 @@ bool Interpolator::Impl::v3Synth(VkCommandBuffer cb, Frame srcP, Frame srcC, Fra
         CmdCopyBuffer(cb, g.bufs[V3B_FLOW].b, nb.b, 1, &cp);
         blurGrave.push_back(g.bufs[V3B_FLOW]);
         g.bufs[V3B_FLOW] = nb;
-        v3Ns = (uint32_t)need;
+        g.v3Ns = (uint32_t)need;
     }
     VkDescriptorSet set_ = takeSet(R_SYNTH, srcP, srcC, out, false, rejectMasks(cb));
     CmdFillBuffer(cb, buf[2], 0, 4, 0);
-    CmdUpdateBuffer(cb, mo[(int)MotionVersion::V3].bufs[V3B_AUX].b, ((VkDeviceSize)v3Layout(W, H, set.flowScale).gOff() + 1200) * 4, sizeof(tk), tk);   // G.tk (G_TK)
+    CmdUpdateBuffer(cb, g.bufs[V3B_AUX].b, ((VkDeviceSize)v3Layout(W, H, set.flowScale).gOff() + 1200) * 4, sizeof(tk), tk);   // G.tk (G_TK)
     r.barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, CS, RW);
     CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set_, 0, nullptr);
+    const bool v4 = mv4() && !(v4Off & 4);   // V4's builds of the projection and the synthesis
+    const Pipe synthB = v4 ? P_V4_SYNTH_B : P_V3_SYNTH_B;
+    const bool detail = mv3() && set.v3DetailSplit;   // (V4 ignores it)
     V3PC v = r.v3pc();
     v.n = n;
     v.t0 = t0;
@@ -3578,18 +3818,18 @@ bool Interpolator::Impl::v3Synth(VkCommandBuffer cb, Frame srcP, Frame srcC, Fra
     v.iter = nInt > 0 ? lo : 0;
     v.mode = 0;
     if (nInt > 0) {
-        r.runV3(P_V3_PROJECT, v, divUp(fw, 8), divUp(fh, 8), (uint32_t)nInt);
+        r.runV3(v4 ? P_V4_PROJECT : P_V3_PROJECT, v, divUp(fw, 8), divUp(fh, 8), (uint32_t)nInt);
         r.cbar();
         r.stamp("project");
     }
     // synth mode: bit 0 Gaussian blur weights, bit 1 hook (l) v3DetailSplit (also selects the -DV3L=1 build P_V3_SYNTH_L, which does not read it), bit 3 the weights dump
     // (lw = the stride of the dumped pixels in the raster, lh = their number)
     // Settings::v3Blend >= 1 selects the -DV3B=1 build (P_V3_SYNTH_B; bits 4..7 = the variant 1..kV3BlendMax), unless the detail split is on or this format has no such build (then the rule)
-    const bool blend = set.v3Blend != 0 && !set.v3DetailSplit && mo[(int)MotionVersion::V3].pipes[P_V3_SYNTH_B];
-    v.mode = (gauss ? V3M_GAUSS : 0) | (set.v3DetailSplit ? V3M_DETAIL : 0) | (dumpCount ? V3M_DUMP : 0) | (blend ? (int)set.v3Blend << V3M_BLEND_SHIFT : 0);
+    const bool blend = set.v3Blend != 0 && !detail && g.pipes[synthB];
+    v.mode = (gauss ? V3M_GAUSS : 0) | (detail ? V3M_DETAIL : 0) | (dumpCount ? V3M_DUMP : 0) | (blend ? (int)set.v3Blend << V3M_BLEND_SHIFT : 0);
     v.lw = (int)dumpStride;
     v.lh = (int)dumpCount;
-    r.runV3(set.v3DetailSplit ? P_V3_SYNTH_L : blend ? P_V3_SYNTH_B : P_V3_SYNTH, v, divUp((int)W, 8), divUp((int)H, 8));
+    r.runV3(detail ? P_V3_SYNTH_L : blend ? synthB : v4 ? P_V4_SYNTH : P_V3_SYNTH, v, divUp((int)W, 8), divUp((int)H, 8));
     const char* name = n == 1 ? "synth" : "blur synth";
     if (estUi) {
         r.barrier(CS, VK_ACCESS_SHADER_WRITE_BIT, CS, RW);
@@ -3621,7 +3861,7 @@ bool Interpolator::recordSynth(VkCommandBuffer cb, Frame prev, Frame curr, Frame
         if (I.estClean) { srcP = ep.frame(); srcC = ec.frame(); }
     }
     if (I.mv2()) return I.v2Synth(cb, srcP, srcC, curr, out, &t, 1, false);
-    if (I.mv3()) return I.v3Synth(cb, srcP, srcC, curr, out, t, t, 1, false);
+    if (I.v3Like()) return I.v3Synth(cb, srcP, srcC, curr, out, t, t, 1, false);
     VkDescriptorSet set = I.takeSet(Impl::R_SYNTH, srcP, srcC, out, false, I.rejectMasks(cb));
 
     Rec r(I, cb);
@@ -3706,7 +3946,7 @@ bool Interpolator::recordSynthBlur(VkCommandBuffer cb, Frame prev, Frame curr, F
         if (bp.t[k] > 0.0f && bp.t[k] < 1.0f) { lo = std::min(lo, k); hi = k; }
     const int nInt = hi - lo + 1;
     if (I.mv2()) return I.v2Synth(cb, srcP, srcC, curr, out, bp.t, n, I.set.blurWeights == BlurWeights::Gaussian);
-    if (I.mv3()) return I.v3Synth(cb, srcP, srcC, curr, out, blur ? t0 : t1, t1, n, I.set.blurWeights == BlurWeights::Gaussian);
+    if (I.v3Like()) return I.v3Synth(cb, srcP, srcC, curr, out, blur ? t0 : t1, t1, n, I.set.blurWeights == BlurWeights::Gaussian);
 
     // scratch: n slots of the field at t (flow res) and of the packed mismatch (full res)
     const VkDeviceSize errWords = (VkDeviceSize)((I.W + 3) / 4) * I.H;

@@ -9,7 +9,7 @@
 //                               (every N 2..8, windows, weights, with scene cut / flick fallbacks), the smear of a moving
 //                               object's edge against the ideal model, the crosshair pixel-exact under UI protection, the
 //                               descriptor rings, validation of the settings.
-//   option --algo v1|v2|learned the motion version (Settings::motionVersion) every Interpolator is created and set with (default v1)
+//   option --algo v1|v2|learned|v3|v4 the motion version (Settings::motionVersion) every Interpolator is created and set with (default v1)
 //   option --v3-motion 0|1      Settings::v3Motion (0 = V3, default; 1 = V3.5) of every instance (V3 only)
 //   option --zt 0|1, --guard 0|1, --net e2v5  Settings::learnedZeroTest (default 1) / learnedStaticGuard (default 0) / learnedNet (default the library's) of them (Learned only)
 #include "framegen.h"
@@ -676,7 +676,7 @@ static Edge modelEdge(const BScene& bs, const std::vector<float>& t, const std::
 static int check(int W, int H) {
 #ifndef BLURTEST_NO_MOTION
     printf("check %dx%d %s, motion version %s (--algo), v2Mode %s (--mode)\n", W, H, bgra ? "BGRA8" : "RGBA8",
-           gAlgo == MotionVersion::V2 ? "V2" : gAlgo == MotionVersion::Learned ? "Learned" : gAlgo == MotionVersion::V3 ? "V3" : "V1", gMode == V2Mode::Performance ? "performance" : "quality");
+           gAlgo == MotionVersion::V2 ? "V2" : gAlgo == MotionVersion::Learned ? "Learned" : gAlgo == MotionVersion::V3 ? "V3" : gAlgo == MotionVersion::V4 ? "V4" : "V1", gMode == V2Mode::Performance ? "performance" : "quality");
 #else
     printf("check %dx%d %s\n", W, H, bgra ? "BGRA8" : "RGBA8");
 #endif
@@ -820,7 +820,7 @@ static int check(int W, int H) {
         size_t diff = 0;
         for (size_t i = 0; i < a.size(); i++) diff += a[i] != b[i];
         printf("   forced flick (globalFallback 0.001) changes %zu bytes of the N=4 [0.25,0.75] output\n", diff);
-        if (gAlgo != MotionVersion::V3) expect(diff > 0, "the whole-frame flick fallback is applied by the fix-up pass");
+        if (gAlgo != MotionVersion::V3 && gAlgo != MotionVersion::V4) expect(diff > 0, "the whole-frame flick fallback is applied by the fix-up pass");
     }
     // ---- 4. the edge of a moving object smears over speed x (t1 - t0); the crosshair stays pixel-exact
     for (int mode = 0; mode < BT_NMODES; mode++) {
@@ -1061,7 +1061,8 @@ int main(int argc, char** argv) {
             else if (!strcmp(a, "v2")) gAlgo = MotionVersion::V2;
             else if (!strcmp(a, "learned")) gAlgo = MotionVersion::Learned;
             else if (!strcmp(a, "v3")) gAlgo = MotionVersion::V3;
-            else { fprintf(stderr, "--algo v1|v2|learned|v3\n"); return 2; }
+            else if (!strcmp(a, "v4")) gAlgo = MotionVersion::V4;
+            else { fprintf(stderr, "--algo v1|v2|learned|v3|v4\n"); return 2; }
         }
         else if (!strcmp(argv[i], "--mode") && i + 1 < argc) {
             const char* a = argv[++i];
@@ -1085,7 +1086,7 @@ int main(int argc, char** argv) {
 #endif
         else pos.push_back(argv[i]);
     }
-    if (pos.empty() || (pos[0] != "check" && pos[0] != "bench" && pos[0] != "debugview")) { fprintf(stderr, "usage: blurtest check|bench|debugview [--bgra] [--algo v1|v2|learned|v3] [--v3-motion 0|1] [--v3-guard off|guard|v2motion] [--mode quality|performance] [--colour-window] [--detail-split] [W H]\n"); return 2; }
+    if (pos.empty() || (pos[0] != "check" && pos[0] != "bench" && pos[0] != "debugview")) { fprintf(stderr, "usage: blurtest check|bench|debugview [--bgra] [--algo v1|v2|learned|v3|v4] [--v3-motion 0|1] [--v3-guard off|guard|v2motion] [--mode quality|performance] [--colour-window] [--detail-split] [W H]\n"); return 2; }
     VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     ai.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};

@@ -793,7 +793,7 @@ TEST_CASE("Learned settings", "[api]") {
     CHECK((uint32_t)byName == 7);                       // untouched
     CHECK_FALSE(Interpolator::validate(bad));
     bad = s;
-    bad.motionVersion = (MotionVersion)4;
+    bad.motionVersion = (MotionVersion)255;   // (no such version)
     CHECK_FALSE(Interpolator::validate(bad));
 
     // runtime: V1 -> Learned (drops the estimate) -> learnedHalf switches (keep it) -> V1 (drops it); a size beyond the device refused

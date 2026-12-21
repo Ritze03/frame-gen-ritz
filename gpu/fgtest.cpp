@@ -10,7 +10,7 @@
 // readback; rgb10 / f16 / p010 as PQ HDR, f16lin as scRGB, see Fmt below).
 // --seq "S0;S1;..": live-toggle test: before pair i, setSettings(--set + state min(i, n-1)) and releaseUnusedMotion() (settingsError / setSettings failures end the run).
 // --set k=v[,k=v..]: framegen::Settings (keys = field names: trustLow trustHigh globalFallback sceneCutSad hudBonus
-// smoothBonus searchPenalty searchRadius searchRadiusTop subpixel flowScale pyramidMinSide v2StaticMask v3Smear v3OcclSoft v3Unsure v3SceneCut v3ColourWindow v3DetailSplit v3Blend v3Motion v3Guard=off|guard|v2motion (or 0|1|2); debugView=off|motion|uimask|uiclean (or 0..3); algo=v1|v2|learned|v3 = motionVersion; v2Mode=quality|performance;
+// smoothBonus searchPenalty searchRadius searchRadiusTop subpixel flowScale pyramidMinSide v2StaticMask v3Smear v3OcclSoft v3Unsure v3SceneCut v3ColourWindow v3DetailSplit v3Blend v3Motion v3Guard=off|guard|v2motion (or 0|1|2); debugView=off|motion|uimask|uiclean (or 0..3); algo=v1|v2|learned|v3|v4 = motionVersion; v4Off=N (Interpolator::setDebugV4, V3's passes in place of V4's; one value for the whole run); v2Mode=quality|performance;
 // learnedNet=e2v5 (MotionVersion::Learned's net), learnedHalf, learnedZeroTest, learnedStaticGuard (0|1); ui=off|crosshair|wholescreen|crosshairv2 =
 // uiProtection, with uiHistory uiBoxHeightFrac uiBoxWidth uiBoxHeight uiCrosshairArea uiBoxOffsetX uiBoxOffsetY uiStillFrames
 // uiStillThreshold uiInpaintReach uiMaxStillFraction uiContrastThreshold uiLeaveFrames uiReentryFrames uiEstimateFill), passed to init.
@@ -32,7 +32,7 @@
 // uint32 motionVersion, v2Mode), then the block field (bw*bh vec2 f32), the per-pixel half-vector field (fw*fh vec2 f32, midpoint
 // grid) and the packed mismatch e (eStride*H uint32, 4 px per word, low byte first) of the pair's last record. gpu/fgmaps.py turns it
 // into PNG maps. MotionVersion::V2: Performance writes its cleaned block field and zeros; Quality its cleaned block field, its
-// per-pixel field and, at the start of the e part, its coverage (see fgmaps.py). MotionVersion::V3 also writes DIR/pair_NNNN.v3db, the raw
+// per-pixel field and, at the start of the e part, its coverage (see fgmaps.py). MotionVersion::V3 and V4 also write DIR/pair_NNNN.v3db, the raw
 // Interpolator::recordDebugV3 dump (framegen.h: header, FF[0..1] = F01 / F10, FD, MAP, S, BLK; gpu/v3flow.py reads it). (Version 1: the same maps, header words 14-15 = 0. Versions 2-4 were the old MotionVersion::V2's, tag v2-occlusion:
 // the same maps followed by its own, which no longer exist.)
 // --v3weights PREFIX [--v3wmax N] (MotionVersion::V3): after each pair also record Interpolator::recordDebugV3Weights(t[0], N) (output unchanged) and
@@ -53,6 +53,7 @@
 
 #define CK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { fprintf(stderr, "%s failed: %d\n", #x, r_); exit(1); } } while (0)
 
+static uint32_t gV4Off = 0;   // v4Off=N (not a Settings field): Interpolator::setDebugV4 after every init
 // "k=v,k=v" -> fields of s; false on an unknown key
 static bool parseSettings(char* str, framegen::Settings& s) {
     for (char* tok = strtok(str, ","); tok; tok = strtok(nullptr, ",")) {
@@ -61,14 +62,16 @@ static bool parseSettings(char* str, framegen::Settings& s) {
         *eq = 0;
         double v = atof(eq + 1);
         std::string k = tok;
-        if (k == "algo") {   // the motion version: v1 | v2 | learned | v3
+        if (k == "algo") {   // the motion version: v1 | v2 | learned | v3 | v4
             std::string a = eq + 1;
             if (a == "v1") s.motionVersion = framegen::MotionVersion::V1;
             else if (a == "v2") s.motionVersion = framegen::MotionVersion::V2;
             else if (a == "learned") s.motionVersion = framegen::MotionVersion::Learned;
             else if (a == "v3") s.motionVersion = framegen::MotionVersion::V3;
-            else { fprintf(stderr, "algo=v1|v2|learned|v3, not %s\n", eq + 1); return false; }
+            else if (a == "v4") s.motionVersion = framegen::MotionVersion::V4;
+            else { fprintf(stderr, "algo=v1|v2|learned|v3|v4, not %s\n", eq + 1); return false; }
         }
+        else if (k == "v4Off") gV4Off = (uint32_t)v;
         else if (k == "learnedNet") {   // MotionVersion::Learned's net by its name (framegen::learnedNetName: e2v5)
             if (eq[1] >= '0' && eq[1] <= '9') s.learnedNet = (framegen::LearnedNet)(uint32_t)v;   // a capture's number
             else if (!framegen::learnedNetFromName(eq + 1, &s.learnedNet)) {
@@ -626,6 +629,7 @@ int main(int argc, char** argv) {
     if (gFmt == Fmt::F16Lin) { info.transfer = framegen::Transfer::Linear; info.linearWhiteNits = 80.0f; }
     if (gFmt == Fmt::P010) info.yuvMatrix = framegen::YuvMatrix::Bt2020;
     if (!fg.init(info)) { fprintf(stderr, "fg.init failed (invalid --set?): %s\n", fg.initError() ? fg.initError() : "?"); return 1; }
+    if (!fg.setDebugV4(gV4Off)) { fprintf(stderr, "v4Off=%u refused (0..15)\n", gV4Off); return 1; }
     // --dump: host-visible copy of the debug maps
     framegen::Interpolator::DebugMapLayout dl{};
     VkBuffer dmp = VK_NULL_HANDLE;
@@ -708,7 +712,7 @@ int main(int argc, char** argv) {
         const std::vector<float>& tcur = tseq.empty() || thenArg ? ts : tseq[std::min(pairIdx, tseq.size() - 1)];
         if (window > 0 && pairIdx > 0 && pairIdx % window == 0) {   // a fresh Interpolator: nothing carried over
             vkDeviceWaitIdle(dev);
-            if (!fg.init(info)) { fprintf(stderr, "fg.init (--window) failed\n"); return 1; }
+            if (!fg.init(info) || !fg.setDebugV4(gV4Off)) { fprintf(stderr, "fg.init (--window) failed\n"); return 1; }
             lastSlot = -1;
         }
         if (!uiOn) {
