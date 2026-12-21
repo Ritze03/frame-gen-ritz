@@ -1,6 +1,7 @@
-// CPU-only check of the maths every MotionVersion::V4 pass shares (shaders/v4_common.glsl, shaders/v4_solve.glsl; design: V4.md): the level geometry against
-// the host's rule, the buffer regions, the error-ellipse packing, the affine solver (its error bars must not claim more than it knows) and the tree query.
-// No GPU, no frames, a few milliseconds. The two headers are compiled as C++ over glm, after v4check_conv.py turned GLSL's parameter qualifiers, literals and
+// CPU-only check of the maths every MotionVersion::V4 pass shares (shaders/v4_common.glsl, v4_solve.glsl, v4_fit.glsl; design: V4.md): the level geometry against
+// the host's rule, the buffer regions, the error-ellipse packing, the affine solver (its error bars must not claim more than it knows), the tree query
+// and the block search's cost words and sub-pixel fit.
+// No GPU, no frames, a few milliseconds. The headers are compiled as C++ over glm, after v4check_conv.py turned GLSL's parameter qualifiers, literals and
 // swizzles into C++.
 #include <glm/glm.hpp>
 #include <glm/gtc/packing.hpp>
@@ -12,7 +13,7 @@
 using namespace glm;
 struct { int fw, fh, n, lvl, mode; float cx, cy; } pc;
 static std::vector<uint> vb;
-#include "v4check_gen.inc"   // shaders/v4_common.glsl + shaders/v4_solve.glsl as C++ (v4check_conv.py)
+#include "v4check_gen.inc"   // shaders/v4_common.glsl + v4_solve.glsl + v4_fit.glsl as C++ (v4check_conv.py)
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s: ", #c); printf(__VA_ARGS__); printf("\n"); } } while (0)
 static int rhe(double v) { return (int)std::nearbyint(v); }
@@ -101,6 +102,31 @@ int main() {
     // 5. a camera record
     vb[K_CUR] = 1; const float cam[6] = {3, .03f * 480, .002f * 270, 4, -.004f * 480, .025f * 270}; for (int i = 0; i < 6; i++) vb[K_CUR + 1 + i] = floatBitsToUint(cam[i]);
     { V4Fit f = v4CurFit(0, vec2(100, 50)); CHECK(length(f.v - mot(vec2(100, 50))) < 1e-3f && length(f.A - A) < 1e-5f, "camera"); }
+    // 6. the block search's cost words and sub-pixel fit
+    { const uvec4 h = v4Ham(uvec4(0u, 5u, V4_INV, 7u), uvec4(15u, 5u, 1u, V4_INV));
+      CHECK(h.x == 0x10004u && h.y == 0x10000u && h.z == 0u && h.w == 0u, "cost words");
+      CHECK(v4Cost((127u << 16) | 1u) == 1.f && std::abs(v4Cost((256u << 16) | 4096u) - 0.5f) < 1e-6f && v4Cost((256u << 16) | 8192u) == 1.f, "cost"); }
+    { auto fit = [](auto f, float lim, float scale, vec2 centre) { float c[9]; float cb = 2; for (int i = 0; i < 9; i++) { c[i] = f(float(i % 3 - 1), float(i / 3 - 1)); cb = min(cb, c[i]); } return v4FitPatch(c, cb, centre, lim, scale); };
+      auto para = [](float k) { return [k](float x, float y) { return 0.1f + k * ((x - .3f) * (x - .3f) + (y + .2f) * (y + .2f)); }; };
+      const V4Mo a = fit(para(0.1f), 0.75f, 2.f, vec2(5, -3)), b = fit(para(0.2f), 0.75f, 2.f, vec2(5, -3));
+      CHECK(length(a.v - vec2(10.6f, -6.4f)) < 1e-4f && std::abs(a.c - 0.1f) < 1e-5f, "paraboloid %f %f %f", a.v.x, a.v.y, a.c);
+      const float want = V4_NEFF / (0.1f + V4_C0) * (0.2f - V4_CF * (0.1f + V4_C0)) / 4.f;
+      CHECK(std::abs(a.L.x - want) < 1e-3f && std::abs(a.L.z - want) < 1e-3f && std::abs(a.L.y) < 1e-4f && b.L.x > 2 * a.L.x, "information %f want %f", a.L.x, want);
+      const V4Mo flat = fit([](float, float) { return 0.2f; }, 0.75f, 2.f, vec2(1, 2));
+      CHECK(flat.v == vec2(2, 4) && flat.L == vec3(0) && flat.c == 0.2f, "flat");
+      const V4Mo lines = fit([](float x, float) { return 0.1f + 0.2f * (x - .25f) * (x - .25f); }, 0.75f, 4.f, vec2(0, 7));
+      CHECK(lines.L.x > 0 && lines.L.z == 0 && lines.L.y == 0 && std::abs(lines.v.x - 1.f) < 1e-4f && lines.v.y == 28.f, "lines %f %f %f", lines.v.x, lines.v.y, lines.L.x);
+      for (float sg : {1.f, -1.f}) {   // lines along (1, -sg): the cost changes with x + sg y only
+          const V4Mo d = fit([sg](float x, float y) { return 0.1f + 0.1f * (x + sg * y) * (x + sg * y); }, 0.75f, 1.f, vec2(0));
+          CHECK(d.L.y * sg > 0 && d.L.x > 0 && d.L.z > 0 && length(d.v) < 1e-4f && std::abs(d.L.x * d.L.z - d.L.y * d.L.y) < 1e-3f * d.L.x * d.L.z, "diagonal %f: %f %f %f", sg, d.L.x, d.L.y, d.L.z); }
+      const V4Mo far = fit([](float x, float y) { return 0.5f - 0.1f * x + 0.1f * y; }, 1.5f, 2.f, vec2(0));
+      CHECK(far.v == vec2(3, -3) && far.c >= 0 && far.c <= 1 && far.L == vec3(0), "limit %f %f", far.v.x, far.v.y);
+      const V4Mo miss = fit([](float x, float y) { return x != 0 && y != 0 ? 1.f : 0.1f + 0.1f * (x * x + y * y); }, 0.75f, 2.f, vec2(0));
+      CHECK(std::isfinite(miss.v.x + miss.v.y + miss.L.x + miss.L.y + miss.L.z + miss.c) && length(miss.v) < 1e-4f && miss.c < 1, "missing corners");
+      const V4Mo none = fit([](float, float) { return 1.f; }, 0.75f, 2.f, vec2(0));
+      CHECK(none.c == 1.f && none.L == vec3(0), "nothing valid");
+      const V4Mo sharp = fit([](float x, float y) { return x == 0 && y == 0 ? 0.f : 0.9f; }, 0.75f, 0.001f, vec2(0));
+      CHECK(sharp.L.x <= 65001.f && sharp.L.z <= 65001.f, "information limit %f", sharp.L.x); }
     printf(fails ? "%d FAILED\n" : "all checks passed\n", fails);
     return fails != 0;
 }

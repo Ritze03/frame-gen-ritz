@@ -1,4 +1,4 @@
-# GLSL -> C++ (glm) for v4check.cpp: python3 v4check_conv.py OUT HEADER... ; only what shaders/v4_common.glsl and shaders/v4_solve.glsl use
+# GLSL -> C++ (glm) for v4check.cpp: python3 v4check_conv.py OUT HEADER... ; only what shaders/v4_common.glsl, v4_solve.glsl and v4_fit.glsl use
 import re,sys
 t=''
 for f in sys.argv[2:]:
