@@ -54,6 +54,11 @@ enum class MotionVersion : uint32_t {
               // that lacks them gets V3 refused for that format with a reason, Interpolator::settingsError / initError). flowScale 1, 2, 4.
               // No device requirement beyond Vulkan 1.2 core compute. Settings::v3* apply; searchRadius, searchRadiusTop, pyramidMinSide,
               // subpixel, trustLow / trustHigh, sceneCutSad, smoothBonus, searchPenalty, learned* and v2Mode are ignored. hudBonus applies (below).
+    V4 = 4,   // the fourth algorithm (design: gpu/V4.md): V3's frame with a new motion core (texture codes, up to three motions per block with error bars, a tree of
+              // areas, a memory of the last pair, edges decided per flow pixel) and a new picture stage. New and not measured yet (quality, cost). Every Format
+              // that has V3's planes and the V4 build of the synthesis. flowScale 1, 2, 4. It reads v3Blend, v3Smear, v3OcclSoft, v3Unsure, v3SceneCut, hudBonus,
+              // v2StaticMask, globalFallback, flowScale, uiProtection and the blur settings; it ignores v3Motion, v3Guard, v3ColourWindow, v3DetailSplit and what
+              // V3 ignores (gpu/V4.md section 8).
 };
 
 // The weights of MotionVersion::Learned (Settings::learnedNet). Values are never renumbered (hosts and recorded captures store the number).
@@ -350,7 +355,7 @@ struct Settings {
     float v3SceneCut = 0.0f;
     bool v3ColourWindow = false;
     bool v3DetailSplit = false;
-    // v3Blend (0..kV3BlendMax, EXPERIMENTAL, default 0): the synthesis' blend weights come from one of two small per-pixel nets instead of the hand-written rule. 1 = kV3BlendFluidity
+    // v3Blend (0..kV3BlendMax, EXPERIMENTAL, default 0; MotionVersion::V3 and V4): the synthesis' blend weights come from one of two small per-pixel nets instead of the hand-written rule. 1 = kV3BlendFluidity
     // (smoother in-between motion), 2 = kV3BlendConsistency (fewest ghost edges, the most stable picture, softer edges). Both are six-choice nets (the four taps and the two real frames' own pixel).
     // The weights are baked in at build time (gpu/shaders/v3_blend_weights.glsl, written by gpu/ml/blend/export_glsl.py). 0 = the rule, byte-identical to V3
     // without the setting. Only the Rgba8 / Bgra8 and Rgb10 builds have the nets (v3BlendActive() says whether they run): with another Format, or with v3DetailSplit on, a non-zero value falls back to the rule (gpu/V3.md
@@ -528,8 +533,8 @@ public:
     bool reconfigure(const Settings&);
     // The active settings (defaults if not initialised).
     Settings settings() const;
-    // True if the next V3 synthesis would run the learned-blend build under the active settings: motionVersion V3, v3Blend != 0, v3DetailSplit off and a blend build for
-    // this Format (Rgba8 / Bgra8, Rgb10). False if not initialised. For a host's status line (a non-zero v3Blend alone does not mean the nets run).
+    // True if the next V3 or V4 synthesis would run the learned-blend build under the active settings: motionVersion V3 or V4, v3Blend != 0, v3DetailSplit off (V3; V4
+    // ignores it) and a blend build for this Format (Rgba8 / Bgra8, Rgb10). False if not initialised. For a host's status line (a non-zero v3Blend alone does not mean the nets run).
     bool v3BlendActive() const;
     // True if the next V3 estimate would run V3.5's motion passes (gpu/V3.md 3.18): motionVersion V3, v3Motion != 0 and V3.5's pipelines created. False if not initialised.
     // For a host's status line (a non-zero v3Motion alone does not mean V3.5 runs: every other motion version ignores it). Every Format, flowScale, size and v3Blend /
@@ -774,7 +779,8 @@ public:
     bool recordDebugMaps(VkCommandBuffer cb, VkBuffer dst, VkDeviceSize dstOffset);
     // (MotionVersion::Learned has no block field: the block slot of recordDebugMaps is zero, the per-pixel field is the net's.)
 
-    // Debug / test only (gpu/v3test.cpp): MotionVersion::V3's estimate. All return false unless the selected version is V3 and a size is held.
+    // Debug / test only (gpu/v3test.cpp): MotionVersion::V3's estimate, and V4's (the same three buffers in the same layout; recordDebugV3Inject is V3 only). All
+    // return false unless the selected version is V3 or V4 and a size is held.
     // recordDebugV3(): copies the latest V3 estimate into dst (TRANSFER_DST usage) at dstOffset, laid out as debugV3Layout() says: a header of
     // 16 uint32 [0 magic 'V3DB' = 0x42443356, 1 version = 1, 2 W, 3 H, 4 fw, 5 fh, 6 bw, 7 bh (level-0 8x8 block grid), 8 flowScale, 9 number of
     // levels, 10 G.mode (0 normal, 1 scene cut), 11 G.unsureCount, 12 G.failMix (float bits), 13 the scene-cut divergence D (float bits; v3_decide), 14 the t of T-field slot 0 (float bits; version 2, task 109), 15 spare], then fw*fh vec2 each (flow px, all
@@ -803,10 +809,15 @@ public:
     // uB t lenA lenB sigma (10; sigma = the static weight that pulled the pixel to the zero-vector blend, 0 away from overlays), w0..w3 s (5), one
     // zero. maxPixels = the most records wanted (0: 65536; at least the whole frame when it is smaller). The first call with a larger count grows
     // V3's T-field buffer by the slots the records need (a test aid: 1080p flowScale 2 takes 8.3 MB per 74 k records). The caller adds its own
-    // TRANSFER -> HOST barrier. False unless V3, the estimate's frames and a size are held.
+    // TRANSFER -> HOST barrier. False unless V3 or V4, the estimate's frames and a size are held.
     struct DebugV3Weights { uint32_t stride = 1, count = 0; VkDeviceSize size = 0; };
     bool debugV3WeightsLayout(uint32_t maxPixels, DebugV3Weights& l) const;
     bool recordDebugV3Weights(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t, VkBuffer dst, VkDeviceSize dstOffset, uint32_t maxPixels = 0);
+
+    // Debug / test only, default 0: runs V3's passes in place of V4's, to measure each part (gpu/V4.md section 8). Bit 0: V3.5's dense pass instead of v4_edge;
+    // bit 1: V3's occlusion and fill; bit 2: V3's projection and synthesis; bit 3: V4's memory off. Kept until destroy() / init(); the pipelines the bits need are
+    // created by this call, or with V4's own when V4 is not selected yet. False: not initialised, off > 15 or a pipeline could not be created (nothing changes).
+    bool setDebugV4(uint32_t off);
 
     // Debug / test only (gpu/mltest.cpp): MotionVersion::Learned's internals, to verify the net against ml-fg's test vectors. Nothing
     // changes unless setDebugLearned() was called with a non-default value.
