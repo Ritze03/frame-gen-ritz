@@ -95,6 +95,16 @@ The limit for the design was 1.1 ms at `flowScale` 2, 2x; every format is under 
 
 Known limits, plainly: the static-structure mask is luma-based (a HUD element is only protected when it is static and differs in brightness from its background); the smear is active on a large share of the pixels on hard footage, so a fast pan at a 30 fps base looks soft; where the estimate is unsure the output can still show 8-16 px tile blocks or speckle instead of a clean smear (beside a near object that moves much faster than the camera close to a frame edge, e.g. bf900's post; object outlines against flat areas, small HUD elements whose content moves, e.g. a radar); content entering at the frame edge and areas uncovered behind a moving object are reconstructed approximately (mean error about 6-7 levels in the synthetic two-layer scene, against 0.6-0.9 with exact motion); a specular highlight present in one frame only can spread into a blotch; the scene cut is off by default (`v3SceneCut` 0), so a true cut shows one cross-faded in-between frame unless its two frames do not correspond at all (a fixed rule no setting switches off then shows the real frame; a torn frame with half or more of the right picture is not caught); with a threshold set, a cut is found from histograms, so a cut between two scenes with the same level statistics is not seen; the fallback threshold was calibrated on a small set of clips; at `flowScale` 1 and 4 zoom and rotation fall slightly under the 95 % mark in the known-motion tests (about 94 %), and at the default `flowScale` 2 the two-layer zoom scene sits exactly at its 95.0 % mark. `v3test` (known-motion tests with exact data), `fgtest --dump` with `gpu/v3flow.py` and `fgtest --v3weights` are its tools.
 
+## Motion version 4
+
+`MotionVersion::V4` is new: complete and compiles, but **it has never run on a GPU** and there is no quality or cost figure (design: `gpu/V4.md`).
+It runs inside V3's frame with a different motion core and picture stage: it matches small texture codes, keeps up to three motions per block with error bars, lets unsure blocks lean on their neighbours, on larger areas and on the last pair's motion, decides edges per flow pixel, and blurs only as far as the position error reaches.
+
+- **V4.0** = rule blend (`v3Blend` 0). **V4.0 Hybrid** = `v3Blend` 1 (Fluidity) or 2 (Consistency): today's nets, trained on V3.5's motion. Rgba8 / Bgra8 and Rgb10 only, as in V3.
+- Select it: `motionVersion = MotionVersion::V4`, or `fgtest --set algo=v4` and `algo=v4,v3Blend=1`. A switch drops the current estimate.
+- Reads `v3Blend`, `v3Smear`, `v3OcclSoft`, `v3Unsure`, `v3SceneCut`, `hudBonus`, `v2StaticMask`, `globalFallback`, `flowScale`, `uiProtection` and the blur settings.
+- Ignores `v3Motion`, `v3Guard`, `v3ColourWindow`, `v3DetailSplit` and what V3 ignores.
+
 ## Learned motion estimate (testing)
 
 `MotionVersion::Learned` is opt-in. It is V1 with its motion search replaced by ml-fg's learned estimator, a 5-level conv net on the flow-res luma, followed by ml-fg's zero-motion test. It writes V1's per-pixel field and scene-cut SAD, and V1's synthesis, fallbacks, motion blur and UI protection are unchanged.
@@ -129,6 +139,7 @@ It costs more than V1: 1080p 2x, back-to-back per pair, e2v5 1.30-1.66 ms (half 
 | `gpu/compare.py` | GPU vs Python reference checks, and the benchmark runs |
 | `gpu/ml/`, `gpu/shaders/ml_*`, `gpu/mltest.cpp` | `MotionVersion::Learned`: the net's weights (ml-fg export e2v5) and `embed_weights.py`, its passes (incl. `ml_zero`, `ml_guard`), its test against ml-fg's test vectors (`ml/synthcheck.py`: end to end; `ml/guardcheck.py`: the static guard vs ml-fg's `static_guard.py`) |
 | `gpu/V3.md`, `gpu/shaders/v3_*`, `gpu/v3test.cpp`, `gpu/v3flow.py` | `MotionVersion::V3`: the design page (with the as-built notes and the measured cost), its 14 passes (`v3_planes` and `v3_synth` have a variant per format; the two hook switches add three more compiles of the search / dense passes and one of the synthesis, per format too), the known-motion test (`v3test`) and the flow statistics script |
+| `gpu/V4.md`, `gpu/shaders/v4_*`, `gpu/v4check.cpp`, `gpu/v4check_conv.py` | `MotionVersion::V4`: the design page, its passes (it also uses `-DV4=1` builds of four V3 shaders) and the CPU check of its shared maths (`meson test`, needs glm) |
 | `ML-FG-TESTING.md` | QC record of the learned motion estimator (both backends): status, parity, cost, integration notes |
 | `INTEGRATION.md` | Integration spec for gamescope-ritz, full API contract, settings, costs |
 
@@ -274,7 +285,7 @@ fgtest [--bgra] [--format F] [--split] [--t T1,T2,..] [--bench N [--mult M]] [--
 - `--split`: `recordEstimate` + `recordSynth` instead of `record`.
 - `--t`: generated times (default 0.5). With several values, the k-th output goes to `out.rgba.<k>`.
 - `--bench N --mult M`: benchmark N iterations, one estimate + M-1 synths per pair.
-- `--set`: `framegen::Settings` fields by name, plus `algo=v1|v2` (= `motionVersion`), `v2Mode=quality|performance`, `ui=...` (e.g. `--set algo=v2,v2Mode=performance,flowScale=4`). `--then`: a `setSettings` change applied between two records (runtime-change test).
+- `--set`: `framegen::Settings` fields by name, plus `algo=v1|v2|v3|v4|learned` (= `motionVersion`), `v2Mode=quality|performance`, `ui=...` (e.g. `--set algo=v2,v2Mode=performance,flowScale=4`). `--then`: a `setSettings` change applied between two records (runtime-change test).
 
 `blurtest` (needs no footage) validates and benchmarks the motion blur on a synthetic scene (panning textured background, a moving object, a static crosshair):
 
@@ -298,12 +309,12 @@ gpu/build/uitest trackbench [W H]        # GPU cost of recordTrack vs recordObse
 gpu/build/uitest bench [W H]             # per-pass GPU times: moving / still / 70% still scenes, all modes
 ```
 
-`uitest`, `blurtest` and `formattest` take `--algo v1|v2|learned|v3` and `--mode quality|performance` to run their checks with another motion version.
+`uitest`, `blurtest` and `formattest` take `--algo v1|v2|learned|v3|v4` and `--mode quality|performance` to run their checks with another motion version.
 
 `formattest` (needs no footage) checks every image format (Rgb10, RgbaF16 encoded and linear, NV12, P010) on the same kind of synthetic scene, single frames only (640x360 by default, a few milliseconds of GPU per format):
 
 ```sh
-gpu/build/formattest check [--separate-planes] [--algo v1|v2|v3] [--mode quality|performance] [W H]   # per format: output vs the Rgba8 path, YUV planes written, blur, exact crosshair / HUD, HDR highlights, size limits
+gpu/build/formattest check [--separate-planes] [--algo v1|v2|learned|v3|v4] [--mode quality|performance] [W H]   # per format: output vs the Rgba8 path, YUV planes written, blur, exact crosshair / HUD, HDR highlights, size limits
                                                        # with UI protection, 10-bit gradient precision, float highlights above 1.0, API refusals
 gpu/build/formattest time [W H]                        # one GPU time per format (estimate + one synth), default 1920x1080
 ```
@@ -383,11 +394,11 @@ for (int k = 1; k < N; ++k)
 | `blurSamples` | 0 | Motion blur: sub-frames averaged by `recordSynthBlur()`. 0 or 1 = off, 2-16 on (see above). Runtime. |
 | `blurWeights` | Gaussian | `Even` (1/N each) or `Gaussian` (ends of the window at 2 sigma, weights taken at the slice centres). Runtime. |
 | `uiMaxStillFraction` | 0.75 | WholeScreen: above this still share (of cells outside the box) the whole-screen passes are skipped for that frame. 1 = never. |
-| `motionVersion` | V1 | `V1`, `V2` (see "Motion version 2"), `V3` (see "Motion version 3") or `Learned` (see "Learned motion estimate"; flowScale 2 only); all run every format. Runtime; a switch drops the current estimate. |
-| `v3Smear`, `v3OcclSoft`, `v3Unsure`, `v3SceneCut` | 0.35, 1.0, 1.0, 0 | V3 only: smear strength (0-1), occlusion softness (0.25-4), trust in poor matches (0.25-4), scene-cut histogram divergence (0-4, 0 = never, the default). Runtime. |
+| `motionVersion` | V1 | `V1`, `V2` (see "Motion version 2"), `V3` (see "Motion version 3"), `V4` (see "Motion version 4"; never run on a GPU) or `Learned` (see "Learned motion estimate"; flowScale 2 only); all run every format. Runtime; a switch drops the current estimate. |
+| `v3Smear`, `v3OcclSoft`, `v3Unsure`, `v3SceneCut` | 0.35, 1.0, 1.0, 0 | V3 and V4: smear strength (0-1), occlusion softness (0.25-4), trust in poor matches (0.25-4), scene-cut histogram divergence (0-4, 0 = never, the default). Runtime. |
 | `v3Guard` | Off | V3 only: `Off` / `Guard` / `V2Motion`, V2 Quality's motion corrects or replaces V3's dense motion (runtime, applies from the next estimate; Off = byte-identical). See "Motion version 3". |
 | `v3ColourWindow`, `v3DetailSplit` | false, false | V3 only: two experimental switches (colour-weighted matching windows in the estimate, applies from the next estimate; fine detail from one frame in the synthesis, applies from the next synth). Runtime; each off = byte-identical to V3 without it. See "Motion version 3". |
-| `v3Blend` | 0 | V3 only, experimental: 0 = the rule; 1 = Fluidity, 2 = Consistency (`kV3BlendMax` = 2; learned per-pixel blend nets; Rgba8 / Bgra8 and Rgb10 only; runtime, from the next synth) |
+| `v3Blend` | 0 | V3 and V4, experimental: 0 = the rule; 1 = Fluidity, 2 = Consistency (`kV3BlendMax` = 2; learned per-pixel blend nets; Rgba8 / Bgra8 and Rgb10 only; runtime, from the next synth) |
 | `v3Motion` | 0 | V3 only: 0 = V3's motion detection, 1 = V3.5 (`kV3MotionMax` = 1; every format, 2x / 3x / 4x; combines with `v3Blend` as V3.5 Hybrid; +0.30 to +0.39 ms per pair at 1440x1080 / 1080p Quality (+0.15 to +0.22 ms Performance); first switch compiles five pipelines, 0.43 s with an empty shader cache; runtime). A `uint8_t` in the padding before `flowScale`: `sizeof(Settings)` stays 164 |
 | `debugView` | Off | `Off` / `Motion` / `UiMask` / `UiClean` (0..3, a `uint8_t` after `v3Blend`: `sizeof(Settings)` stays 164): the library draws a debug picture over every generated frame as its last pass: the motion field as a tint (hue = direction, strength = magnitude), what static UI protection masks plus the box outline, or the frame with the UI filled in from nearby pixels (no colours). Runtime; Off = byte-identical, nothing recorded or created; nothing is drawn in Nv12 / P010. See `INTEGRATION.md` "Debug views". |
 | `learnedNet`, `learnedHalf` | E2v5, false | Learned only: the net (`E2v5` = 4, the only one; any other value is refused) and fp16 activation storage. Runtime; the next estimate uses them. |

@@ -1,6 +1,6 @@
 // CPU-only check of the maths every MotionVersion::V4 pass shares (shaders/v4_common.glsl, v4_solve.glsl, v4_fit.glsl; design: V4.md): the level geometry against
 // the host's rule, the buffer regions, the error-ellipse packing, the affine solver (its error bars must not claim more than it knows), the tree query
-// and the block search's cost words and sub-pixel fit.
+// the block search's cost words and sub-pixel fit, and the storage of a motion's information.
 // No GPU, no frames, a few milliseconds. The headers are compiled as C++ over glm, after v4check_conv.py turned GLSL's parameter qualifiers, literals and
 // swizzles into C++.
 #include <glm/glm.hpp>
@@ -127,6 +127,34 @@ int main() {
       CHECK(none.c == 1.f && none.L == vec3(0), "nothing valid");
       const V4Mo sharp = fit([](float x, float y) { return x == 0 && y == 0 ? 0.f : 0.9f; }, 0.75f, 0.001f, vec2(0));
       CHECK(sharp.L.x <= 65001.f && sharp.L.z <= 65001.f, "information limit %f", sharp.L.x); }
+    // 7. a motion through its stored words (v4PutMo, v4GetMo) and the covariance of what comes back
+    { vb.assign(4, 0u);
+      auto store = [](V4Mo m) { v4PutMo(0, m); return v4GetMo(0); };
+      float lo = 1e9f, hi = 0, across = 0, across1k = 0, entry = 0;
+      for (int i = 0; i < 64; i++)
+          for (float s : {0.1f, 1.f, 10.f, 100.f, 1000.f}) {   // one straight edge: rank 1
+              const float a = 3.14159265f * i / 64;
+              const vec2 n(cos(a), sin(a)), t(-n.y, n.x);
+              const vec3 S = v4CovOf(store(V4Mo(vec2(1, 2), s * v4Out(n), 0.5f)).L);
+              CHECK(std::isfinite(S.x + S.y + S.z), "edge %d s %g", i, s);
+              const float sa = sqrt(v4Quad(S, t)), sx = sqrt(v4Quad(S, n)), want = 1.f / sqrt(s + 1.f / 4096);
+              lo = min(lo, sa); hi = max(hi, sa); float& worstX = s < 500 ? across : across1k; worstX = max(worstX, std::abs(sx / want - 1));
+              // (at s = 1000 the determinant of three float32 entries is only good to about 10 %, stored or not: 2 % cannot hold there, 15 % does)
+              CHECK(sa >= 45.f && sa <= 64.1f && std::abs(sx / want - 1) <= (s < 500 ? 0.02f : 0.15f), "edge %d s %g: sd along %g, across %g want %g", i, s, sa, sx, want);
+          }
+      for (int i = 0; i < 16; i++)
+          for (float e1 : {0.01f, 0.1f, 1.f, 10.f, 100.f, 1000.f})
+              for (float e0 : {0.01f, 0.1f, 1.f, 10.f, 100.f, 1000.f}) {   // full rank
+                  const float a = 3.14159265f * (i + 0.3f) / 16;
+                  const vec2 n(cos(a), sin(a)), t(-n.y, n.x);
+                  const vec3 L = e1 * v4Out(n) + e0 * v4Out(t), B = store(V4Mo(vec2(1, 2), L, 0.5f)).L, d = abs(B - L) / (L.x + L.z);
+                  entry = max(entry, max(d.x, max(d.y, d.z)));
+              }
+      CHECK(entry <= 0.003f, "full rank: entry error %g of the trace", entry);
+      const V4Mo z = store(V4Mo(vec2(-7.25f, 3.5f), vec3(0), 0.25f));
+      const vec3 S = v4CovOf(z.L);
+      CHECK(z.v == vec2(-7.25f, 3.5f) && z.c == 0.25f && z.L == vec3(0) && S.x == 4096.f && S.y == 0.f && S.z == 4096.f, "zero: %g %g %g", S.x, S.y, S.z);
+      printf("storage: edge sd along %.2f .. %.2f, across off by %.3f %% (s <= 100) and %.3f %% (s = 1000); full rank entries off by %.4f %% of the trace\n", lo, hi, 100 * across, 100 * across1k, 100 * entry); }
     printf(fails ? "%d FAILED\n" : "all checks passed\n", fails);
     return fails != 0;
 }

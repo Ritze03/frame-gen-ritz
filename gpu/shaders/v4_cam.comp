@@ -14,7 +14,6 @@ shared vec4 sW[256];              // information L' (xx, xy, yy), weight w
 shared float part[32 * V4_EV];    // partial sums: first of the hypotheses' scores (256), then of the fits' evidence
 shared float tot[V4_EV];
 shared float sth[6];              // the model: G_AFF form over X = (x - c) / c
-shared int sBest;
 
 // the points: the areas of class k at every s-th column and row, n of them
 int k, s, nx, n;
@@ -101,15 +100,14 @@ void main() {
     barrier();
     if (tid == 0) {
         float best = -0.5;
-        sBest = -1;
+        int hb = 0;
         for (int h = 0; h < 64; h++) {
             const float v = part[4 * h] + part[4 * h + 1] + part[4 * h + 2] + part[4 * h + 3];
-            if (v > best) { best = v; sBest = h; }
+            if (v > best) { best = v; hb = h; }
         }
+        hyp(hb, th, Xh, own);   // (none at all: whatever this is, the fit fails the weight test below)
+        for (int i = 0; i < 6; i++) sth[i] = th[i];
     }
-    barrier();
-    hyp(max(sBest, 0), th, Xh, own);   // (none at all: whatever this is, the fit fails the weight test below)
-    for (int i = 0; i < 6; i++) sth[i] = th[i];   // (every thread computes the same model; one writes it)
     barrier();
 
     // ---- three rounds of re-weighted least squares: 32 threads sum 8 points each, 26 sum the parts, one solves

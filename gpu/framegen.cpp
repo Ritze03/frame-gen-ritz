@@ -2293,7 +2293,7 @@ bool Interpolator::recordDebugMaps(VkCommandBuffer cb, VkBuffer dst, VkDeviceSiz
     if (I.v3Like() && !I.mg3().bufs.empty()) {
         // V3 (and V4) in V1's slots (gpu/V3.md section 2, display only): the block slot holds F01 at the level-0 block centres (bw x bh), the pixel slot F01 at
         // the flow pixels (fw x fh), the mismatch slot zeros. NOT halved and not resampled to the midpoint grid (that needs a pass, the skeleton has
-        // none): the vectors are full prev->curr vectors, which gpu/fgmaps.py halves for a V3 dump (header word 14 = 3).
+        // none): the vectors are full prev->curr vectors, which gpu/fgmaps.py halves for a V3 or V4 dump (header word 14 = 3 or 4).
         const V3Layout V = v3Layout(I.W, I.H, I.set.flowScale);
         const VkBuffer fb = I.mg3().bufs[V3B_FLOW].b;
         const VkDeviceSize ff0 = 64 * (VkDeviceSize)V.B + 2 * (VkDeviceSize)V.N * 8;   // FF[0] in V3B_FLOW
