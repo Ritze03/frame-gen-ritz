@@ -36,6 +36,7 @@ shaders = shader_gen.process(
   'shaders/v3_anchor.comp', 'shaders/v3_guard.comp', 'shaders/v35_reg.comp', 'shaders/v35_stats.comp', 'shaders/v35_rgn.comp',
   'shaders/v4_pyr.comp', 'shaders/v4_code.comp', 'shaders/v4_check.comp', 'shaders/v4_coarse.comp', 'shaders/v4_search.comp', 'shaders/v4_tree.comp',
   'shaders/v4_cam.comp', 'shaders/v4_edge.comp', 'shaders/v4_keep.comp', 'shaders/v4_ui.comp',   # MotionVersion::V4 (gpu/V4.md)
+  'shaders/v4_hold.comp', 'shaders/v4_turnfit.comp', 'shaders/v4_sure.comp', 'shaders/v4_turn.comp',   # Settings::mouseTurn (v4_turn: per RGB format below)
   'shaders/debug_motion.comp', 'shaders/debug_ui.comp')   # task 136: Settings::debugView (the motion tint for V1 / Learned, the UI views); task 104: Settings::v3Guard, V2 Quality's vectors correct V3's dense field
 
 # MotionVersion::Learned's weights: gpu/ml/<run>/ (manifest.json + weights.bin, ml-fg's export unchanged) -> ml_weights.h, checked
@@ -185,6 +186,7 @@ foreach f : get_option('formats')
       variant_shaders += [gd.process('shaders/debug_motion.comp')]
     endforeach
     variant_shaders += [g.process(dbg_colour_srcs)]
+    variant_shaders += [g.process('shaders/v4_turn.comp')]
   endif
   if f == 'nv12' or f == 'p010'
     variant_shaders += [g.process(chroma_srcs)]
@@ -218,7 +220,7 @@ endif
 # CPU-only: the maths every MotionVersion::V4 pass shares (shaders/v4_*.glsl compiled as C++ over glm: v4check_conv.py, v4check.cpp). Needs glm.
 glm = dependency('glm', required : false)
 if glm.found()
-  v4_headers = ['shaders/v4_common.glsl', 'shaders/v4_solve.glsl', 'shaders/v4_fit.glsl']   # (in this order)
+  v4_headers = ['shaders/v4_common.glsl', 'shaders/v4_solve.glsl', 'shaders/v4_fit.glsl', 'shaders/v4_turn.glsl']   # (in this order)
   v4check_gen = custom_target('v4check_gen', input : v4_headers, output : 'v4check_gen.inc', depend_files : 'v4check_conv.py',
     command : [python, '-I', files('v4check_conv.py'), '@OUTPUT@', '@INPUT@'])
   v4check = executable('v4check', 'v4check.cpp', v4check_gen, dependencies : glm, override_options : ['cpp_std=gnu++20', 'warning_level=0'], cpp_args : '-w')

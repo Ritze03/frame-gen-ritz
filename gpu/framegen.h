@@ -113,13 +113,14 @@ enum class BlurWeights : uint32_t {
 };
 
 // Settings::debugView: what the library draws over every generated frame as the very last pass (a debug aid for a host's "Debug view" option; real frames are
-// never touched). One byte (the Settings field sits in the padding after v3Blend: sizeof(Settings) stays 164). Values are append-only and never renumbered.
+// never touched). One byte (the Settings field sits in the padding after v3Blend). Values are append-only and never renumbered.
 // Only the RGB formats (Rgba8 / Bgra8, Rgb10, RgbaF16) draw: with Nv12 / P010 every value is accepted and nothing is drawn.
 enum class DebugView : uint8_t {
     Off = 0,       // the default: exactly the library without the setting (byte-identical output, nothing recorded, created or allocated)
     Motion = 1,    // tint the pixels that move: hue = direction, strength = magnitude of this frame's motion field (see Settings::debugView)
     UiMask = 2,    // tint what static UI protection treats as UI in this frame, plus a 1 px outline of the box
     UiClean = 3,   // the generated frame with the UI taken out: the clean copy of curr (Crosshair / WholeScreen), or CrosshairV2's masked pixels filled from nearby pixels; never any colour or outline
+    Held = 4,      // the mouse turn (Settings::mouseTurn): red where the picture does not follow the mouse; drawn only while mouseTurnActive()
 };
 
 // Image formats (README.md / INTEGRATION.md "Formats"). Chosen at init() by InitInfo::viewFormat, which maps to exactly one:
@@ -423,7 +424,7 @@ struct Settings {
     // v3Motion (0..kV3MotionMax, default 0): V3's motion detection. 0 = V3's own, exactly as without the setting (byte-identical output); 1 = V3.5, the block search with
     // confidence-weighted regularisation of the block fields and the dense field blended against a locally linear field. Only MotionVersion::V3 reads it (others ignore it).
     // Runtime: setSettings() at any time, from the next recordEstimate; the first time it is 1, setSettings creates V3.5's pipelines (no GPU wait).
-    // The field sits in the padding byte before flowScale: sizeof(Settings) stays 164. A value above kV3MotionMax is refused. v3MotionActive() says whether V3.5 runs.
+    // The field sits in the padding byte before flowScale. A value above kV3MotionMax is refused. v3MotionActive() says whether V3.5 runs.
     // Combined with: v3Blend (the nets were trained on V3's field and read V3.5's; Rgba8 / Bgra8 / Rgb10 only, else the rule blend with V3.5's motion), v3Guard (Guard corrects
     // V3.5's dense field; V2Motion replaces it by V2's), blur, UI protection and debugView = Motion (they follow the field V3.5 produces) and every flowScale. v3ColourWindow is
     // ignored while v3Motion is 1 (V3.5 has its own colour weights; the hook (j) pipelines are not combined with V3.5's). gpu/V3.md 3.18.
@@ -439,7 +440,20 @@ struct Settings {
     // more cost and more risk of a wrong coarse match; larger = fewer levels. Applies to every MotionVersion (the buffers
     // follow it; Learned does not use the pyramid).
     uint32_t pyramidMinSide = 48;
+
+    // ---- the mouse turn (MotionVersion::V4, RGB formats; every other version and format accepts and ignores it) ----
+    // mouseTurn: recordEstimate records what recordSynth's / recordSynthBlur's Turn needs (what stands still on the screen) and the pair's camera fit (readCameraFit);
+    // a synth with a Turn then turns the whole finished picture. false = exactly the library without it (same commands, nothing created). Runtime: setSettings() at
+    // any time, acts from the next recordEstimate; its pipelines, a full-resolution image and the readback buffer are created the first time it is on.
+    bool mouseTurn = false;
+    float mouseFocal = 2.0f / 3.0f;   // the camera's focal length / picture height, [0.1, 10]: 0.5 / tan(vertical fov / 2). 2/3 = Source games at fov 90 (any aspect)
 };
+
+// recordSynth / recordSynthBlur: how far the content at the picture's centre moves (what the mouse did since the picture's instant), full-resolution px, right /
+// down positive. A value that is not finite is ignored.
+struct Turn { float x = 0.0f, y = 0.0f; };
+// readCameraFit: the turn the estimate measured for one pair, prev -> curr, full-resolution px at the centre. serial: which estimate (lastEstimateSerial()'s numbering).
+struct CameraFit { float shiftPx[2]; bool valid; uint32_t serial; };
 
 struct InitInfo {
     VkPhysicalDevice phys = VK_NULL_HANDLE;
@@ -590,7 +604,8 @@ public:
     // recordSynth also returns false if no recordEstimate was recorded since init/resize, or if prev/curr
     // are not the views of the latest recordEstimate (it always uses the latest estimate).
     bool recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr);
-    bool recordSynth(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t);
+    // turn: the mouse turn (Settings::mouseTurn). A turned synth takes TWO synth sets (at most kSetRing / 2 of them per beginFrame()).
+    bool recordSynth(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t, Turn turn = {});
     bool record(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t = 0.5f);
 
     // ---- Motion blur ----
@@ -613,7 +628,17 @@ public:
     // Rings: takes ONE synth set (not one per sample) and the same UI sets as recordSynth. Same preconditions and
     // refusals as recordSynth (no estimate, prev/curr not the estimate's, ring full), plus false if the scratch
     // cannot be allocated. Like recordSynth: out in GENERAL, written by the last pass, SHADER_WRITE -> SHADER_READ barrier.
-    bool recordSynthBlur(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t0, float t1);
+    bool recordSynthBlur(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t0, float t1, Turn turn = {});
+
+    // ---- Mouse turn (Settings::mouseTurn) ----
+    // True if the next estimate and its synths can turn: V4 selected, mouseTurn on, an RGB format, everything created.
+    bool mouseTurnActive() const;
+    // While active, every recordEstimate copies the pair's fit into a small host-visible ring of 4 slots. serial 1, 2, ... counts those estimates.
+    // Like readTimings, a fit is there only once its command buffer has COMPLETED; neither call waits.
+    uint32_t lastEstimateSerial() const;   // serial of the most recently RECORDED such estimate (0: none yet)
+    // The OLDEST finished fit whose serial is above `after` (wrap-safe); false if there is none or the turn is not active. A host drains the ring in a loop:
+    // while (readCameraFit(f, last)) last = f.serial;
+    bool readCameraFit(CameraFit& out, uint32_t after = 0);
 
     // ---- Static UI protection (Settings::uiProtection != Off) ----
     // The library keeps, per real frame it has "observed", its own clean copy (UI inpainted out) and the

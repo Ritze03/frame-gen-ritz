@@ -1,0 +1,49 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The mouse turn (v4_turn.glsl): the pair's turn prev -> curr at the picture's centre, full-res px, for the host's calibration (readCameraFit). A 16 x 16 grid
+// over the middle half of the picture; each sample that is not held gives its own turn (tnOwn of F01), the fit is the median per axis. pc.lw = the region's
+// offset, pc.t0 = f (focal length, full-res px). One group.
+#include "common.glsl"
+#include "v3_common.glsl"
+#include "v4_common.glsl"
+#include "v4_turn.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+
+shared vec4 sS[256];   // own turn, .z = 1: a sample, .w = 1: it agrees with the median
+shared float sMx, sMy;
+
+void main() {
+    const int id = int(gl_LocalInvocationIndex);
+    if (id == 0) { sMx = 0.0; sMy = 0.0; }
+    const vec2 u = (vec2(id % 16, id / 16) + 0.5) * (1.0 / 16.0);
+    const ivec2 p = clamp(ivec2(vec2(pc.fw, pc.fh) * (0.25 + 0.5 * u)), ivec2(0), ivec2(pc.fw - 1, pc.fh - 1));
+    const int ff = pc.fdOff + 4 * pc.fw * pc.fh + 2 * (p.y * pc.fw + p.x);   // FF[0]
+    const vec2 X = (vec2(p) + 0.5) * float(pc.fscale) - 0.5 * vec2(pc.W, pc.H);
+    const vec2 own = tnOwn(X / pc.t0, vec2(fl[ff], fl[ff + 1]) * float(pc.fscale));
+    const bool ok = v4MemFixed(p) < TN_E && all(lessThan(abs(own), vec2(1e6)));   // (false for NaN and infinity)
+    sS[id] = ok ? vec4(own, 1.0, 0.0) : vec4(0.0);
+    barrier();
+    int n = 0;
+    ivec2 rank = ivec2(0);
+    for (int j = 0; j < 256; j++) {
+        const vec4 s = sS[j];
+        if (s.z == 0.0) continue;
+        n++;
+        if (s.x < own.x || (s.x == own.x && j < id)) rank.x++;
+        if (s.y < own.y || (s.y == own.y && j < id)) rank.y++;
+    }
+    if (ok && rank.x == n / 2) sMx = own.x;
+    if (ok && rank.y == n / 2) sMy = own.y;
+    barrier();
+    const vec2 med = vec2(sMx, sMy);
+    if (ok && distance(own, med) <= max(1.0, 0.2 * length(med))) sS[id].w = 1.0;
+    barrier();
+    if (id != 0) return;
+    float agree = 0.0;
+    for (int j = 0; j < 256; j++) agree += sS[j].w;
+    agree /= max(float(n), 1.0);
+    vb[pc.lw] = (n >= 64 && agree >= 0.25) ? 1u : 0u;
+    vb[pc.lw + 1] = floatBitsToUint(med.x);
+    vb[pc.lw + 2] = floatBitsToUint(med.y);
+    vb[pc.lw + 3] = floatBitsToUint(agree);
+}
