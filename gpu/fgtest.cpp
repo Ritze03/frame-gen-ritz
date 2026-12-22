@@ -629,7 +629,7 @@ int main(int argc, char** argv) {
     if (gFmt == Fmt::F16Lin) { info.transfer = framegen::Transfer::Linear; info.linearWhiteNits = 80.0f; }
     if (gFmt == Fmt::P010) info.yuvMatrix = framegen::YuvMatrix::Bt2020;
     if (!fg.init(info)) { fprintf(stderr, "fg.init failed (invalid --set?): %s\n", fg.initError() ? fg.initError() : "?"); return 1; }
-    if (!fg.setDebugV4(gV4Off)) { fprintf(stderr, "v4Off=%u refused (0..15)\n", gV4Off); return 1; }
+    if (!fg.setDebugV4(gV4Off)) { fprintf(stderr, "v4Off=%u refused (0..31)\n", gV4Off); return 1; }
     // --dump: host-visible copy of the debug maps
     framegen::Interpolator::DebugMapLayout dl{};
     VkBuffer dmp = VK_NULL_HANDLE;

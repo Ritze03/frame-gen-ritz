@@ -1,0 +1,65 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// MotionVersion::V4 (gpu/V4.md section 2): what is pasted back after the synthesis is not part of the picture that moves, so CrosshairV2's pasted UI
+// leaves the estimate. Without this a block on a smooth wall matches a static crosshair at zero motion and the wall around it stands still with it, the
+// static mask flags it, and both show around the crosshair. After v3_planes, before v2_static and v4_pyr; recorded only for a pair with V2 masks.
+// A cell = one flow px. Pasted = byte 255 of curr's mask: confirmed and unchanged between prev and curr, so the crosshair is there in both frames
+// (64, changed in this pair, stays: scenery taken for UI while the camera stood still and moving off now). A cell is UI if a pasted pixel lies in it or
+// directly beside it (soft rims). Every UI cell gets, in BOTH frames, the mean of the clean cells of the nearest ring (Chebyshev distance 1 .. R) that
+// has any; none: it stays. Written: raw level 0 of pyr (Y, Cb, Cr) and the level-0 luma (v2_static and v3_hist read it).
+// Dispatch: 8x8 groups over the cells that can be UI, from the mask rectangle's origin (framegen.cpp recordV4Estimate). Only UI cells are written and
+// only clean cells' values are read, so no pass reads a word that another thread may write.
+#include "common.glsl"      // luma (0), urC (12: curr's mask)
+#include "v3_common.glsl"   // V3PC, pyr (13)
+layout(local_size_x = 8, local_size_y = 8) in;
+
+const int R = 4, T = 8 + 2 * R;       // reach in cells; the group's tile of cells with its margin
+shared vec4 sA[T * T], sC[T * T];     // prev / curr: raw (Y, Cb, Cr) of a clean cell and 1; all 0: outside the flow grid or UI
+
+bool ui(ivec2 q) {   // is one of the pixels fscale q - 1 .. fscale q + fscale pasted in curr's mask (header: ui_v2_mask.comp)?
+    const ivec2 o = ivec2(int(urC[1] & 0xFFFFu), int(urC[1] >> 16)), sz = ivec2(int(urC[2] & 0xFFFFu), int(urC[2] >> 16));
+    const int stride = int(urC[3]);
+    const ivec2 lo = max(q * pc.fscale - 1 - o, ivec2(0)), hi = min(q * pc.fscale + pc.fscale - o, sz - 1);
+    for (int y = lo.y; y <= hi.y; y++)
+        for (int x = lo.x; x <= hi.x; x++)
+            if (((urC[4 + y * stride + (x >> 2)] >> (8 * (x & 3))) & 255u) == 255u) return true;
+    return false;
+}
+
+void main() {
+    const int lid = int(gl_LocalInvocationIndex), N = pc.fw * pc.fh;
+    const ivec2 o = ivec2(int(urC[1] & 0xFFFFu), int(urC[1] >> 16));
+    const ivec2 org = max(o - 1, ivec2(0)) / pc.fscale + 8 * ivec2(gl_WorkGroupID.xy);
+    for (int i = lid; i < T * T; i += 64) {
+        const ivec2 q = org - R + ivec2(i % T, i / T);
+        vec4 a = vec4(0.0), c = vec4(0.0);
+        if (all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, ivec2(pc.fw, pc.fh))) && !ui(q)) {
+            const uvec2 p = pyr[q.y * pc.fw + q.x], n = pyr[N + q.y * pc.fw + q.x];
+            a = vec4(unpackHalf2x16(p.x), unpackHalf2x16(p.y).x, 1.0);
+            c = vec4(unpackHalf2x16(n.x), unpackHalf2x16(n.y).x, 1.0);
+        }
+        sA[i] = a;
+        sC[i] = c;
+    }
+    barrier();
+    const ivec2 l = ivec2(gl_LocalInvocationID.xy), q = org + l, t = l + R;
+    if (q.x >= pc.fw || q.y >= pc.fh || !ui(q)) return;
+    for (int k = 1; k <= R; k++) {
+        vec4 a = vec4(0.0), c = vec4(0.0);
+        for (int y = -k; y <= k; y++)
+            for (int x = -k; x <= k; x += abs(y) == k ? 1 : 2 * k) {   // the ring's cells
+                const int i = (t.y + y) * T + t.x + x;
+                a += sA[i];
+                c += sC[i];
+            }
+        if (a.w > 0.0) {
+            const int i = q.y * pc.fw + q.x;
+            const vec3 m0 = a.xyz / a.w, m1 = c.xyz / c.w;
+            pyr[i] = uvec2(packHalf2x16(m0.xy), packHalf2x16(vec2(m0.z, 0.0)));
+            pyr[N + i] = uvec2(packHalf2x16(m1.xy), packHalf2x16(vec2(m1.z, 0.0)));
+            luma[i] = m0.x;
+            luma[N + i] = m1.x;
+            return;
+        }
+    }
+}

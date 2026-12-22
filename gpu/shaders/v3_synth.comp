@@ -97,11 +97,31 @@ void edgeReject(vec2 pa, vec2 pb, inout vec3 ca, inout vec3 cb_) {
 // One hypothesis' pair of taps, pa on prev and pc_ on curr: the working values wa, wc after CrosshairV2's tap rejection (on the raw texels), the edge
 // rule and, near a static overlay (nearT), the overlay's tap rule; so = (sout, sboth, sbS) of v2_morph.glsl's sReject (sout = 1 away from overlays: the
 // taps leave them, 0 at the zero vector); em0 = the pair's disagreement before the overlay rule (the taps' own fit).
-void v3Pair(vec2 pa, vec2 pc_, bool nearT, out vec3 wa, out vec3 wc, out vec3 so, out float em0, out float hit V3L_PAR) {
+#if defined(V4)
+#define V4_INOUT inout   // V4 moves a pair whose taps both hit the UI (below): the caller's clamp box and frame-edge tests use the new place
+#define V4_CONST
+#else
+#define V4_INOUT
+#define V4_CONST const
+#endif
+void v3Pair(V4_INOUT vec2 pa, V4_INOUT vec2 pc_, bool nearT, out vec3 wa, out vec3 wc, out vec3 so, out float em0, out float hit V3L_PAR) {
     hit = 0.0;
+#if defined(V4)
+    // both taps on CrosshairV2's UI (a slow motion; the blur's and the smear's shifted sets): neither is the picture, so the pair is taken at the pixel
+    // itself, which also keeps the static overlay's veto below away from it
+    bool ha, hc;
+    uiRejectHits(V3_UIP(pa), V3_UIP(pc_), ha, hc);
+    if (ha && hc) pa = pc_ = vec2(gl_GlobalInvocationID.xy);
+#endif
     const vec4 a = V3_TAP(texPrev, texPrevC, pa), c = V3_TAP(texCurr, texCurrC, pc_);
     vec3 ra = a.rgb, rc = c.rgb;
+#if defined(V4)
+    if (ha != hc) {   // uiReject, on the hits above
+        if (ha) ra = rc; else rc = ra;
+    }
+#else
     uiReject(V3_UIP(pa), V3_UIP(pc_), ra, rc);
+#endif
     wa = V3_LEVELS(ra);
     wc = V3_LEVELS(rc);
     edgeReject(pa, pc_, wa, wc);
@@ -115,8 +135,10 @@ void v3Pair(vec2 pa, vec2 pc_, bool nearT, out vec3 wa, out vec3 wc, out vec3 so
         so = sReject(pa, pc_, wa, wc, za2, zc2);
         if (so.z > 0.0) so.z *= tapsStatic(pa, pc_, a.rgb, c.rgb);
         if (so.y > 0.0) {   // (not where both taps are on CrosshairV2's UI: its patch and its own tap rule decide there)
+#if !defined(V4)
             bool ha, hc;
             uiRejectHits(V3_UIP(pa), V3_UIP(pc_), ha, hc);
+#endif
             if (ha && hc) so.y = 0.0;
         }
     }
@@ -448,8 +470,8 @@ void main() {
             vec3 mixed = easy;
             if (hard > 0.0 || v4Dumped) {   // the hard path: V3's code (the weights dump always wants its record)
 #endif
-            const vec2 pAp = xp - t * gA, pAc = xp + (1.0 - t) * gA;
-            const vec2 pBc = xp - (1.0 - t) * gB, pBp = xp + t * gB;
+            V4_CONST vec2 pAp = xp - t * gA, pAc = xp + (1.0 - t) * gA;
+            V4_CONST vec2 pBc = xp - (1.0 - t) * gB, pBp = xp + t * gB;
             V3WIn wi;
 #if defined(V3L)
             float vAp, vAc, vBp, vBc;   // (hook (l): see v3Pair)
@@ -556,7 +578,7 @@ void main() {
 #else
                     const vec2 xs = xp + lat * (((j + 2) & 1) == 0 ? vec2(float(j < 0 ? 1 : -1), 0.0) : vec2(0.0, float(j < 0 ? 1 : -1)));
 #endif
-                    const vec2 aP = xs - tA * gA, aC = xs + (1.0 - tA) * gA, bP = xs + tB * gB, bC = xs - (1.0 - tB) * gB;
+                    V4_CONST vec2 aP = xs - tA * gA, aC = xs + (1.0 - tA) * gA, bP = xs + tB * gB, bC = xs - (1.0 - tB) * gB;
                     v3Pair(aP, aC, nearT, cAp, cAc, so_, e_, h_ V3L_DUM);
                     v3Pair(bP, bC, nearT, cBp, cBc, so_, e_, h_ V3L_DUM);
                     {   // (task 109) a smear set whose two taps of a hypothesis both lie outside reads no border texel: that hypothesis' share is the blend

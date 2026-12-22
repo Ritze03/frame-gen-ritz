@@ -661,9 +661,10 @@ static void marginCheck(int W, int H) {
             snprintf(what, sizeof what, "%s: every crosshair and rim pixel equals the real one (t = 0.5, 0.25 and blurred)", cs.name);
             expect(m.bad05 == 0 && m.bad025 == 0 && m.badBlur == 0, what);
             // Absolute limits. V1 and V2 + fill take the crosshair out of the motion estimate, so nothing smears around it: at most 4.
+            // V4 takes it out with or without the fill (shaders/v4_ui.comp).
             // V2 without the fill still lets the crosshair vote in the estimate (a zero vector in the blocks around it: ~17 px on this
             // smooth scene, Off has 21), which only the fill removes; its warp no longer copies the crosshair (ui_reject.glsl).
-            const bool noFillV2 = cs.mode == UiProtection::CrosshairV2 && !cs.fill;
+            const bool noFillV2 = cs.mode == UiProtection::CrosshairV2 && !cs.fill && !algoV4();
             const size_t lim05 = noFillV2 ? 20 : 4, limBlur = 4;
             snprintf(what, sizeof what, "%s: artifact pixels around it at most %zu (Off: %zu / %zu)", cs.name, lim05, mo.art05, mo.artBlur);
             expect(m.art05 <= lim05 && m.artBlur <= limBlur, what);
@@ -883,6 +884,96 @@ static void ghostCheck() {
     kPanX = oldPanX; kPanY = oldPanY;
 }
 
+// ---------------------------------------------------------------- V4: the crosshair on a faint wall
+#ifndef UITEST_NO_MOTION
+// The owner's crosshair (5x5 px without the corners: a 3 px cyan plus with a 1 px black outline, opaque) over slow pans of a wall that is nearly without
+// texture, where the crosshair is the only structure an estimate could match: V4 takes it out (shaders/v4_ui.comp). Compared with the same settings on the
+// same scene without the crosshair and with protection Off, in the 97x97 px around it. The control run keeps the UI in the estimate (setDebugV4 bit 4)
+// and is only printed. The limits are goals, not measured yet.
+static void v4CrosshairCheck() {
+    const int W = 1280, H = 960;
+    printf("\nV4, crosshair on a faint wall (%dx%d, 5x5 px; artifact px t=0.5 / 0.25 and mean difference at t=0.5 within 48 px):\n", W, H);
+    const char* bgName[] = {"faint wall", "smooth noise"};
+    const int pans[][2] = {{2, 0}, {4, 2}, {6, 0}, {14, 6}, {30, 0}};
+    const int oldPanX = kPanX, oldPanY = kPanY;
+    for (int bgk = 0; bgk < 2; bgk++)
+        for (const auto& pn : pans) {
+            kPanX = pn[0]; kPanY = pn[1];
+            Scene sc(W, H, 12, 0, 0, 7, 0);
+            if (bgk == 0) {
+                // dark lines, 4 px every 160 px, so that the motion is defined; at t = 10.5 the crosshair is midway between them
+                const int lx = sc.cx + 21 * kPanX / 2 + 80, ly = sc.cy + 21 * kPanY / 2 + 80;
+                for (int y = 0; y < sc.bgH; y++)
+                    for (int x = 0; x < sc.bgW; x++) {
+                        const bool line = ((x - lx) % 160 + 160) % 160 < 4 || ((y - ly) % 160 + 160) % 160 < 4;
+                        const float n = (vnoise(x, y, 24, 5) - 0.5f) * 8.0f + (vnoise(x, y, 6, 6) - 0.5f) * 3.0f;
+                        const int base[3] = {150, 140, 120};
+                        for (int c = 0; c < 3; c++) sc.bg[((size_t)y * sc.bgW + x) * 4 + c] = (uint8_t)std::lround(line ? 60.0f : base[c] + n);
+                    }
+            }
+            std::fill(sc.ui.begin(), sc.ui.end(), 0);
+            std::fill(sc.uiCol.begin(), sc.uiCol.end(), 0);
+            for (int dy = -2; dy <= 2; dy++)
+                for (int dx = -2; dx <= 2; dx++) {
+                    if (std::abs(dx) == 2 && std::abs(dy) == 2) continue;
+                    const size_t i = (size_t)(sc.cy + dy) * W + sc.cx + dx;
+                    const uint8_t v = std::abs(dx) + std::abs(dy) <= 1 ? 255 : 0;
+                    sc.ui[i] = 1;
+                    uint8_t* p = &sc.uiCol[i * 4];
+                    p[0] = 0; p[1] = v; p[2] = v; p[3] = 255;
+                }
+            Scene sn = sc;
+            std::fill(sn.ui.begin(), sn.ui.end(), 0);
+            const auto real = sc.frame(11), f10 = sc.frame(10);
+            Settings st;
+            st.uiProtection = UiProtection::CrosshairV2;
+            st.uiBoxWidth = st.uiBoxHeight = 13;
+            st.hudBonus = 0.0f;
+            Settings off = st;
+            off.uiProtection = UiProtection::Off;
+            const Result ref = runSequence(sn, off, true, nullptr);
+            const Result r = runSequence(sc, st, true, nullptr);
+            const Result ctl = runSequence(sc, st, true, nullptr, [](Interpolator& fg, int f) {
+                if (f == 0 && !fg.setDebugV4(16)) { fprintf(stderr, "setDebugV4 failed\n"); exit(1); }
+            });
+            struct Row { size_t art05 = 0, art025 = 0, uiBad = 0; double mean = 0; };
+            auto measureRow = [&](const Result& res) {
+                Row m;
+                size_t n = 0;
+                for (int y = sc.cy - 48; y <= sc.cy + 48; y++)
+                    for (int x = sc.cx - 48; x <= sc.cx + 48; x++) {
+                        const size_t i = (size_t)y * W + x;
+                        int d05 = 0, d025 = 0, dr = 0;
+                        for (int c = 0; c < 3; c++) {
+                            d05 = std::max(d05, std::abs((int)res.out[0][i * 4 + c] - (int)ref.out[0][i * 4 + c]));
+                            d025 = std::max(d025, std::abs((int)res.out[1][i * 4 + c] - (int)ref.out[1][i * 4 + c]));
+                            for (int k = 0; k < 2; k++) dr = std::max(dr, std::abs((int)res.out[k][i * 4 + c] - (int)real[i * 4 + c]));
+                        }
+                        if (sc.ui[i]) { m.uiBad += dr > 1; continue; }
+                        if (!memcmp(&f10[i * 4], &real[i * 4], 3)) continue;   // (as ghostCheck)
+                        m.art05 += d05 > 24;
+                        m.art025 += d025 > 24;
+                        m.mean += d05;
+                        n++;
+                    }
+                m.mean /= (double)std::max<size_t>(n, 1);
+                return m;
+            };
+            const Row m = measureRow(r), mc = measureRow(ctl);
+            char name[96];
+            snprintf(name, sizeof name, "V4, %s, pan %d,%d", bgName[bgk], kPanX, kPanY);
+            printf(" %-32s artifact px %3zu/%3zu, mean %.2f   (UI left in the estimate: %3zu/%3zu, %.2f)\n", name, m.art05, m.art025, m.mean, mc.art05,
+                   mc.art025, mc.mean);
+            char what[200];
+            snprintf(what, sizeof what, "%s: the crosshair is pixel-exact", name);
+            expect(m.uiBad == 0, what);
+            snprintf(what, sizeof what, "%s: at most 1 artifact px (t = 0.5) and 2 (t = 0.25), mean difference <= 0.5 level", name);
+            expect(m.art05 <= 1 && m.art025 <= 2 && m.mean <= 0.5, what);
+        }
+    kPanX = oldPanX; kPanY = oldPanY;
+}
+#endif
+
 // ---------------------------------------------------------------- CrosshairV2
 #ifndef UITEST_NO_V2
 // The scenes of these tests have NO moving objects (the background pans 14, 6 px per frame, the crosshair is static), so the
@@ -972,6 +1063,7 @@ static int v2Check(int W, int H) {
     //     rectangle. Outside that, the generated frames are bit-identical to Off's. With the fill on (uiEstimateFill) the crosshair
     //     stays exact and the error near a thick crosshair on a hard-edged moving background does not grow (it falls: the crosshair no
     //     longer casts a zero-vector vote in the blocks around it).
+    //     V4 takes the pasted UI out of its estimate by itself (shaders/v4_ui.comp), so it has no bit-identity to Off here.
     {
         Scene sc(W, H, 12, 0, 0);
         Settings off;
@@ -993,7 +1085,7 @@ static int v2Check(int W, int H) {
                 if (d > reach) outside++; else inside++;
             }
         printf(" V2 vs Off (t = 0.5 and 0.25): %zu pixels differ within %d px of the %dx%d work rectangle, %zu beyond (farthest %d px)\n", inside, reach, wr[2], wr[3], outside, far);
-        expect(inside > 0 && outside == 0, "V2 (no estimate fill): the generated frames are bit-identical to Off beyond the work rectangle plus the motion reach");
+        if (!algoV4()) expect(inside > 0 && outside == 0, "V2 (no estimate fill): the generated frames are bit-identical to Off beyond the work rectangle plus the motion reach");
         for (int arm : {7, 16}) {
             Scene sh(W, H, 12, 0, 0, arm, 0);
             harshBackground(sh);
@@ -1285,6 +1377,9 @@ static int v2Check(int W, int H) {
         bad.uiProtection = (UiProtection)4; expect(!Interpolator::validate(bad), "validate rejects mode 4");
     }
     ghostCheck();
+#ifndef UITEST_NO_MOTION
+    if (algoV4()) v4CrosshairCheck();
+#endif
     if (algoV2()) staticMaskMotionCheck();
     return fails ? 1 : 0;
 }
@@ -1759,9 +1854,9 @@ static const char* algoName(MotionVersion v) { return v == MotionVersion::V2 ? "
 // split) of the one net: 16 + 10.
 // V3 (gpu/V3.md): V1's luma, V2's static-mask pass and its own 14 passes (the page's 13 plus the top level's search) = 16 since step Y2 (13 after Y1: no
 // v3_enclose, v3_decide, v2_static); no motion-blur passes. Step F adds no pipeline (the per-format variants replace two of them).
-// V4 (gpu/V4.md): V1's luma, v2_static, V3's planes, histograms, pyramid, enclosure and decision, its 9 own passes and the V4 builds of occlusion, fill, projection and
-// the synthesis twice (the rule and, in Rgba8 / Bgra8, the nets): 21.
-static int64_t versionPipes(MotionVersion v) { return v == MotionVersion::V2 ? 19 : v == MotionVersion::Learned ? 26 : v == MotionVersion::V3 || v == MotionVersion::V4 ? 21 : 16; }
+// V4 (gpu/V4.md): V1's luma, v2_static, V3's planes, histograms, pyramid, enclosure and decision (7), its 10 own passes, 2 of them built twice (v4_coarse
+// TOP, v4_search R = 1: 12), and the V4 builds of occlusion, fill, projection and the synthesis twice (the rule and, in Rgba8 / Bgra8, the nets: 5): 24.
+static int64_t versionPipes(MotionVersion v) { return v == MotionVersion::V2 ? 19 : v == MotionVersion::Learned ? 26 : v == MotionVersion::V3 ? 21 : v == MotionVersion::V4 ? 24 : 16; }
 
 // --algo picks the version the run starts in (`from`), the other one is switched to (`to`). Frames 10 and 11 of the check scene,
 // protection Off, t = 0.5.

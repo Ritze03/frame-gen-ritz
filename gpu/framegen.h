@@ -55,7 +55,9 @@ enum class MotionVersion : uint32_t {
               // No device requirement beyond Vulkan 1.2 core compute. Settings::v3* apply; searchRadius, searchRadiusTop, pyramidMinSide,
               // subpixel, trustLow / trustHigh, sceneCutSad, smoothBonus, searchPenalty, learned* and v2Mode are ignored. hudBonus applies (below).
     V4 = 4,   // the fourth algorithm (design: gpu/V4.md): V3's frame with a new motion core (texture codes, up to three motions per block with error bars, a tree of
-              // areas, a memory of the last pair, edges decided per flow pixel) and a new picture stage. New and not measured yet (quality, cost). Every Format
+              // areas, a memory of the last pair, edges decided per flow pixel) and a new picture stage. Cost measured on an RX 7900 XTX (library 45d672f; 1080p, flowScale 2, 2x: 1.00 ms per real pair, Hybrid 1.08) and played for
+              // about 2.5 h without an error; test programs, formats other than Rgba8, motion blur and picture quality are still to be run, and the CrosshairV2 / Smear changes
+              // after 45d672f have not run on a GPU yet. Every Format
               // that has V3's planes and the V4 build of the synthesis. flowScale 1, 2, 4. It reads v3Blend, v3Smear, v3OcclSoft, v3Unsure, v3SceneCut, hudBonus,
               // v2StaticMask, globalFallback, flowScale, uiProtection and the blur settings; it ignores v3Motion, v3Guard, v3ColourWindow, v3DetailSplit and what
               // V3 ignores (gpu/V4.md section 8).
@@ -304,6 +306,8 @@ struct Settings {
     //   removes what is left of the crosshair's flow vote: smooth background 26 -> 0 artifact pixels around the crosshair; mean
     //   error within 24 px of a thin / thick crosshair on a hard-edged moving background 56.9 / 125.2 for Off, 32.9 / 70.5 with the
     //   fill. Costs ~0.03 ms per pair at 1440p (RX 7900 XTX) and 2 sets of the kUiSets ring per estimate.
+    //   MotionVersion::V4 takes the pasted UI out of its estimate by itself (shaders/v4_ui.comp), whatever this says (not for a work rectangle higher
+    //   than half the frame), so its output is not bit-identical to Off beyond the work rectangle plus the motion reach.
     bool uiEstimateFill = false;
 
     // Interpolation-based motion blur (recordSynthBlur()): one output = the weighted average of blurSamples
@@ -349,6 +353,7 @@ struct Settings {
     // "As built (l)"). Acts in the synthesis (from the next recordSynth / recordSynthBlur, no re-estimate), selects a second build of the synthesis
     // (P_V3_SYNTH_L); with it off the output is byte-identical to V3 without the hook. Both off = the default.
     // Other versions ignore all six. Runtime: setSettings() at any time; changing one does not drop the current estimate.
+    // (MotionVersion::V4: v3Smear also scales its own blur along the position error; 0.35 = as designed, 0 = no blur at all.)
     float v3Smear = 0.35f;
     float v3OcclSoft = 1.0f;
     float v3Unsure = 1.0f;
@@ -693,7 +698,7 @@ public:
     // pixels are never pasted, by design, and it re-enters uiReentryFrames / uiStillFrames frames after it settles. In 4:2:0 formats
     // (Nv12, P010) the chroma of an edge pixel is shared with the moving background, so a few edge pixels count as changed. No clean copy
     // also means nothing hides the crosshair from the optical-flow vote of the blocks around it unless uiEstimateFill is on (what that
-    // leaves is flow noise near the crosshair, not a copy of it: the tap rejection removes the copy).
+    // leaves is flow noise near the crosshair, not a copy of it: the tap rejection removes the copy). MotionVersion::V4 hides it by itself.
     // Host: add the enum value, set the settings you expose (the defaults are the tuned ones), keep calling recordObserve / recordTrack.
 
     // recordTrack(cb, frame): the cheap sibling of recordObserve for a real frame the host passes THROUGH without
@@ -815,8 +820,8 @@ public:
     bool recordDebugV3Weights(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t, VkBuffer dst, VkDeviceSize dstOffset, uint32_t maxPixels = 0);
 
     // Debug / test only, default 0: runs V3's passes in place of V4's, to measure each part (gpu/V4.md section 8). Bit 0: V3.5's dense pass instead of v4_edge;
-    // bit 1: V3's occlusion and fill; bit 2: V3's projection and synthesis; bit 3: V4's memory off. Kept until destroy() / init(); the pipelines the bits need are
-    // created by this call, or with V4's own when V4 is not selected yet. False: not initialised, off > 15 or a pipeline could not be created (nothing changes).
+    // bit 1: V3's occlusion and fill; bit 2: V3's projection and synthesis; bit 3: V4's memory off; bit 4 (16): CrosshairV2's pasted UI stays in the estimate. Kept until destroy() / init(); the pipelines the bits need are
+    // created by this call, or with V4's own when V4 is not selected yet. False: not initialised, off > 31 or a pipeline could not be created (nothing changes).
     bool setDebugV4(uint32_t off);
 
     // Debug / test only (gpu/mltest.cpp): MotionVersion::Learned's internals, to verify the net against ml-fg's test vectors. Nothing
