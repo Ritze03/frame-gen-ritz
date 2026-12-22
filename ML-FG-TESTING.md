@@ -6,7 +6,7 @@ STATUS: READY
 **e2v5** (`LearnedNet::E2v5` = 4, the default). The nine other nets (`e2v3`, `e1v3`, `e2v4`, `e1v4`, `e1v5`, and the colour / features variants
 `g2v2`, `g2v3`, `m2v2`, `m2v3`) were removed from the build and the repository in that commit and are in the git history; so are their
 folders `gpu/ml/<net>/`, `gpu/shaders/ml_planes.comp` and `ml_feat.comp`, and their `mltest` cases. `Settings::learnedNet` keeps its type, size
-and place (`sizeof(Settings)` is 164); every value but 4 is refused; `kLearnedNets` is 5 (one past the highest value) and `learnedNetName()` is
+and place (the removal left `sizeof(Settings)` unchanged); every value but 4 is refused; `kLearnedNets` is 5 (one past the highest value) and `learnedNetName()` is
 null for the unused values. The e2v5 output is byte-identical to the build before. **Everything below about the other nets is the record of
 the rounds in which they were measured, and still describes the WebGL backend (`webgl/`, which keeps its nets); on the Vulkan side read it
 as history, and use "Settings and defaults" and "Files a host needs" for what is current.**

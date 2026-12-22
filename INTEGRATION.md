@@ -397,11 +397,11 @@ New (design: `gpu/V4.md`). Measured on an RX 7900 XTX with library 45d672f and u
 
 ## Mouse turn (`Settings::mouseTurn`)
 
-**Not run on a GPU or in a game yet.** The generated frame is V4's normal one; after it is finished the whole picture is turned by one perspective rotation, by what the mouse has done since the frame's instant. Design, maths and limits: `gpu/V4.md` section 11. Off by default; off = no change to any command, SPIR-V or pacer decision. It acts only with `MotionVersion::V4` in an RGB format (`mouseTurnActive()`), and only while the pacer generates pictures (not in pass-through, real rate, warm-up or video).
+**Not run on a GPU or in a game yet.** The generated frame is V4's normal one. After it is finished, the whole picture is turned by one perspective rotation: by what the mouse has done since the frame's instant. Design, maths and limits: `gpu/V4.md` section 11. Off by default; off = no change to any command, SPIR-V or pacer decision. It acts only with `MotionVersion::V4` in an RGB format (`mouseTurnActive()`), and only while the pacer generates pictures (not in pass-through, real rate, warm-up or video).
 
-**The host needs** `uiProtection = CrosshairV2` (without it the crosshair turns with the picture), the raw mouse counts, and to know when the game has the mouse.
+**The host needs** `uiProtection = CrosshairV2` (without it the crosshair turns with the picture), the raw relative mouse motion with a time stamp, and to know when the game has the mouse. It passes the renderer's camera fits to the pacer, and the pacer's turn to the renderer.
 
-**Settings.** `mouseTurn` (false) and `mouseFocal` (2/3: focal length / picture height = 0.5 / tan(vertical fov / 2); 2/3 = Source games at fov 90). `sizeof(Settings)` grew from 164 to 172 bytes: update a `static_assert`, and rebuild everything that includes `framegen.h`.
+**Settings.** `mouseTurn` (false) and `mouseFocal` (2/3: focal length / picture height = 0.5 / tan(vertical fov / 2); 2/3 = Source games at fov 90; range 0.1-10). `sizeof(Settings)` grew from 164 to 172 bytes: update a `static_assert`, and rebuild everything that includes `framegen.h`.
 
 **Renderer.**
 
@@ -423,32 +423,45 @@ bool readCameraFit(CameraFit& out, uint32_t after = 0);
   ```
 
   Serials start again after `init()`: reset `lastFit` then.
-- **Two synth sets.** A turned synth takes two of the `kSetRing` synth sets (at most `kSetRing / 2` turned synths per `beginFrame()`).
+- **Two synth sets.** A turned synth takes two of the `kSetRing` synth sets (at most `kSetRing / 2` turned synths per `beginFrame()`). While the mouse moves, a pair can get more synths than `kMaxSynthsPerPair`: do not size the ring from that constant.
+- **Debug view.** `DebugView::Held` tints red where the picture does not follow the mouse.
 - **Time stamps.** `hold` in the estimate, `turn` in a turned synth (after `synth` / `blur synth`): a host that sums them into `estimateMs` / `synthMs` for the cost guard must include both.
 - **First use.** The first `setSettings` / `init` with `mouseTurn` creates 4 pipelines, a full-res image and a small host-visible buffer (false if that fails). V4's state buffer is 331 KiB larger with or without the setting.
 
 **Pacer** (`gpu/pacing.h`):
 
 ```cpp
-struct MouseEvent { Ns tNs; float dx, dy; };   // raw counts, on the same clock as Inputs::now
-Inputs:   bool mouseTurn; const MouseEvent *mouse; int mouseCount; bool pointerCaptured; float mouseCatchUp;
-Decision: float turnX, turnY;                  // pass on as framegen::Turn (0, 0 = no turn)
-void Pacer::OnCameraFit( uint64_t prevId, uint64_t currId, float sx, float sy, bool bValid );
+struct MouseEvent { Ns tNs = 0; float dx = 0.0f, dy = 0.0f; };   // raw counts; tNs on the clock of Inputs::now
+Inputs:   bool mouseTurn = false; const MouseEvent *mouse = nullptr; int mouseCount = 0; bool pointerCaptured = false; float mouseCatchUp = 0.0f;
+Decision: float turnX = 0.0f, turnY = 0.0f;   // pass on as framegen::Turn (0, 0 = no turn)
+void Pacer::OnCameraFit( uint64_t ulPrevId, uint64_t ulCurrId, float flShiftX, float flShiftY, bool bValid );
 Report:   bool mouseReady; float mouseStrength, mouseGain, mouseLagMs, mouseMatch, mouseTurnPx; uint32_t mouseFits;
 ```
 
-- **Events go in at EVERY `OnPaint`**: `mouse` / `mouseCount` = what arrived since the last one, also on paints that end up skipped.
-- **`pointerCaptured`** = the game hides its cursor and no overlay is open. Do not ask for a pointer lock on top of it: the calibration switches itself off when picture and mouse do not belong together. While not captured, events are dropped.
-- **`mouseCatchUp`** 0..1 (default 0): how much of the game's lag is taken out on top of the paint's lead. A host's slider should start at 1: at high frame rates generation adds only a few ms.
-- **Calibration** needs no setting: from the fits of consecutive pairs it finds the px per count and the game's lag, per stream. Until it is ready, and after spectating, in a menu or without capture, the turn is 0 and the decisions are today's.
-- **Decisions.** The one renderer call becomes `recordSynthBlur(prev, curr, out, d.t0, d.t1, {d.turnX, d.turnY})`. Where the real frame would be shown and the turn is at least 0.25 px, it is a synth of the newest pair at t = 0.98 instead; below that the real frame stays, but painting goes on (`repaintNext`), and an unchanged repeat may come back as `skip`. The same instant with another turn is a new output (`outId`), so caching by `outId` stays right.
+- **Events.** `dx` is positive to the right, `dy` positive downwards (raw relative motion). Hand over at EVERY `OnPaint` what arrived since the last one, also on paints that end up skipped.
+- **`pointerCaptured`**: the game hides its cursor and no overlay is open. Do not ask for a pointer lock on top of it. While not captured, events are dropped.
+- **`mouseCatchUp`** 0..1 (default 0): how much of the game's own lag is removed on top of frame generation's delay. A host's slider should start at 1: at high frame rates generation adds only a few ms.
+- **Camera fits.** Hand in every fit, invalid ones too, oldest first. The two ids of a fit must be in order and among the last 16 real frames; they need not be neighbours.
+- **Calibration** needs no setting. From the fits it learns the px per count and the game's lag (`gpu/V4.md` section 11). The factor is kept through spectating and menus. A new stream key, a new `FrameFormat` or `Reset()` clears it.
+- **Strength.** The turn fades in over 150 ms and out over 100 ms (spectating, a menu, capture lost, calibration not ready). After raw real frames (pass-through, real rate, warm-up, video, the first frame after a gap or `Discontinuity()`) it starts again from 0 and fades in.
+- **Decisions.** The one renderer call becomes `recordSynthBlur(prev, curr, out, d.t0, d.t1, {d.turnX, d.turnY})`. Where the real frame would be shown and the turn is at least 0.25 px, it is a synth of the newest pair at t = 0.98 instead. Below that the real frame stays, but painting goes on (`repaintNext`), and an unchanged repeat may come back as `skip`. The same instant with another turn is a new output (`outId`), so caching by `outId` stays right. With `mouseTurn` off, or once the strength is 0 because the calibration is not ready, the pointer is not captured or a menu is up, the decisions are those without the feature.
+
+| `Report` field | meaning |
+|---|---|
+| `mouseReady` | a factor is in use. Stays true through a menu and without capture; spectating can turn it false while the factor is kept |
+| `mouseStrength` | 0..1: whether pictures are being turned now |
+| `mouseGain` | px at the picture's centre per count, the value in use. 0 before calibration, then NEGATIVE (mouse to the right = content to the left). A picture that moves WITH the mouse is never taken into use |
+| `mouseLagMs` | the game's lag in use. 10 before anything is learned |
+| `mouseMatch` | 0..1 (r squared): how well what is being learned explains the picture. Falls to 0 when learning starts afresh |
+| `mouseTurnPx` | length of the last output's turn, px |
+| `mouseFits` | camera fits used since `Reset()` or the last new stream |
 
 **Shaders** to add to a host's build list, beside V4's:
 
 | file | -D flags | `--vn` | header | `framegen.cpp` |
 |---|---|---|---|---|
 | `v4_hold`, `v4_turnfit`, `v4_sure`, `v4_turn` (`.comp`) | none | `<name>_spv` | `<name>_spv.h` | mandatory |
-| `v4_turn.comp`, Rgb10 and RgbaF16 | `-DFG_FORMAT_<FMT>=1` | `v4_turn_<fmt>_spv` | `v4_turn_<fmt>_spv.h` | optional (probed inside V4's probe of the format; without it the turn is inactive there) |
+| `v4_turn.comp`, Rgb10 and RgbaF16 | `-DFG_FORMAT_RGB10=1`, `-DFG_FORMAT_F16=1` | `v4_turn_rgb10_spv`, `v4_turn_f16_spv` | `v4_turn_rgb10_spv.h`, `v4_turn_f16_spv.h` | optional (probed inside V4's probe of the format; without it the turn is inactive there) |
 
 New include file: `v4_turn.glsl`.
 
@@ -774,7 +787,7 @@ The rejection moves V2 *relative to `Off`* in both directions, as it should: 4 m
 ## Debug views (`Settings::debugView`)
 A host's "Debug view" option (Off / Motion map / UI highlighted / UI removed) cannot reach the per-frame motion field, the UI masks or the clean copies, so the library draws the view itself: **the last pass over each generated frame**, after the synthesis and the UI patch (in `recordSynthBlur` once, after the average and its patch), in `recordSynth`, `recordSynthBlur` and `record`. It shows what is really shown plus the tint. `out` stays in `GENERAL` and the final barrier is the one of every record. Real frames are never touched.
 
-`enum class DebugView : uint8_t { Off = 0, Motion = 1, UiMask = 2, UiClean = 3, Held = 4 }`, `Settings::debugView` (offset 143, right after `v3Blend`, in the padding byte, so it moved no other offset (`sizeof(Settings)` is 172 now, see "Mouse turn"); checked by `uitest debugview`). `validate` accepts 0..3. Runtime: `setSettings()` at any time, no `reconfigure`, no estimate dropped, acts from the next record.
+`enum class DebugView : uint8_t { Off = 0, Motion = 1, UiMask = 2, UiClean = 3, Held = 4 }`, `Settings::debugView` (offset 143, right after `v3Blend`, in the padding byte, so it moved no other offset (`sizeof(Settings)` is 172 now, see "Mouse turn"); checked by `uitest debugview`). `validate` accepts 0..4. Runtime: `setSettings()` at any time, no `reconfigure`, no estimate dropped, acts from the next record.
 
 - **Off = the library without the setting.** Byte-identical output, no pass recorded, no pipeline created, nothing allocated, no descriptor set taken (the SPIR-V of every existing shader is `cmp`-identical to the one before this change; checked for V1, V2 Quality / Performance, Learned and V3 (rule, `v3Blend`, `v3Guard`) with and without each protection mode in Rgba8 and Rgb10, and by a run that switches a view on and off again).
 - **Pipelines** are created the first time a view needs them, by `init()` / `setSettings()` / `reconfigure()` (never at record time; like `v3Guard`): Motion creates the one pipeline of the selected motion version, UiMask / UiClean the UI pass. No GPU wait. `setSettings` returns false, and nothing changes, if that fails or the host build did not compile the debug shaders (`settingsError` says so). They stay until `destroy()`.
