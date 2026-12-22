@@ -35,7 +35,7 @@ shaders = shader_gen.process(
   'shaders/v3_occl.comp', 'shaders/v3_fill.comp', 'shaders/v3_project.comp', 'shaders/v3_enclose.comp', 'shaders/v3_decide.comp',
   'shaders/v3_anchor.comp', 'shaders/v3_guard.comp', 'shaders/v35_reg.comp', 'shaders/v35_stats.comp', 'shaders/v35_rgn.comp',
   'shaders/v4_pyr.comp', 'shaders/v4_code.comp', 'shaders/v4_check.comp', 'shaders/v4_coarse.comp', 'shaders/v4_search.comp', 'shaders/v4_tree.comp',
-  'shaders/v4_cam.comp', 'shaders/v4_edge.comp', 'shaders/v4_keep.comp',   # MotionVersion::V4 (gpu/V4.md)
+  'shaders/v4_cam.comp', 'shaders/v4_edge.comp', 'shaders/v4_keep.comp', 'shaders/v4_ui.comp',   # MotionVersion::V4 (gpu/V4.md)
   'shaders/debug_motion.comp', 'shaders/debug_ui.comp')   # task 136: Settings::debugView (the motion tint for V1 / Learned, the UI views); task 104: Settings::v3Guard, V2 Quality's vectors correct V3's dense field
 
 # MotionVersion::Learned's weights: gpu/ml/<run>/ (manifest.json + weights.bin, ml-fg's export unchanged) -> ml_weights.h, checked

@@ -5,7 +5,8 @@
 // curr at p + 2(1-t)*h; where the background pans, a tap that lands on the static crosshair copies it to "crosshair +- motion*t": a
 // second, full-strength crosshair next to the real one (the "doubled crosshair"). The V2 patch only pastes the real crosshair at its
 // true place, so the copy stayed. A tap that lands on the UI pixels of ITS OWN frame therefore takes the other frame's tap for both
-// (the pixel is then a plain still sample of the background the UI covers there); both taps on UI, or neither, stay as they are.
+// (the pixel is then a plain still sample of the background the UI covers there); both taps on UI, or neither, stay as they are
+// (V4's synthesis excepted: both on PASTED pixels, the pair takes the pixel's own place, v3_synth.comp).
 //
 // The UI pixels are the V2 mask of each frame (framegen.cpp binds the pair's entries to the synth sets, binding 11 = prev's, 12 =
 // curr's; a pair without V2 masks gets a zeroed buffer, whose rectangle is empty: nothing is ever rejected). Header words of a V2 mask
@@ -31,6 +32,26 @@ bool NAME(ivec2 lo, ivec2 hi) { \
 }
 FG_UI_HIT(urA, uiHitA)
 FG_UI_HIT(urC, uiHitC)
+
+#if defined(V4)
+// The largest mask byte of lo..hi: 0 = not UI (also without a mask: an empty rectangle), 255 = confirmed and unchanged in the frame's own pair (pasted),
+// 64 = confirmed but changed in it: scenery taken for UI while the camera stood still and moving off now is such a byte for a few pairs, and keeps its motion.
+#define FG_UI_BYTE(BUF, NAME) \
+uint NAME(ivec2 lo, ivec2 hi) { \
+    ivec2 o = ivec2(int(BUF[1] & 0xFFFFu), int(BUF[1] >> 16)); \
+    ivec2 sz = ivec2(int(BUF[2] & 0xFFFFu), int(BUF[2] >> 16)); \
+    int stride = int(BUF[3]); \
+    lo = max(lo - o, ivec2(0)); \
+    hi = min(hi - o, sz - 1); \
+    uint m = 0u; \
+    for (int y = lo.y; y <= hi.y; y++) \
+        for (int x = lo.x; x <= hi.x; x++) \
+            m = max(m, (BUF[4 + y * stride + (x >> 2)] >> (8 * (x & 3))) & 255u); \
+    return m; \
+}
+FG_UI_BYTE(urA, uiByteA)
+FG_UI_BYTE(urC, uiByteC)
+#endif
 
 // The pixels a sample at p (pixel-centre coordinates, taken like sampleRGB / sampleYUV: rounded to 1/32 px, bilinear) reads with a
 // non-zero weight: the 2x2 pixels around it; in YUV, the 2x2 texels of the half-resolution chroma plane around it, i.e. up to 4x4
@@ -58,6 +79,15 @@ bool uiRejectHits(vec2 pa, vec2 pc_, out bool ha, out bool hc) {
     hc = uiHitC(lo, hi);
     return ha != hc;
 }
+#if defined(V4)
+void uiTapBytes(vec2 pa, vec2 pc_, out uint ba, out uint bc) {   // each tap's byte in its own frame's mask
+    ivec2 lo, hi;
+    uiFootprint(pa, lo, hi);
+    ba = uiByteA(lo, hi);
+    uiFootprint(pc_, lo, hi);
+    bc = uiByteC(lo, hi);
+}
+#endif
 void uiReject(vec2 pa, vec2 pc_, inout vec3 wa, inout vec3 wc) {
     bool ha, hc;
     if (!uiRejectHits(pa, pc_, ha, hc)) return;

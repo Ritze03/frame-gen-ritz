@@ -91,6 +91,7 @@
 #include "v4_cam_spv.h"
 #include "v4_edge_spv.h"
 #include "v4_keep_spv.h"
+#include "v4_ui_spv.h"
 #include "v3_occl_4_spv.h"
 #include "v3_fill_4_spv.h"
 #include "v3_project_4_spv.h"
@@ -652,7 +653,7 @@ enum BlurPipe { B_LOOKUP, B_ERROR, B_RESOLVE, B_COUNT_ };
 static const int kBlurCnt0 = 32;   // == CNT0 in blur_motion_v1.glsl: u[] words 32.. hold the per-sample untrusted counts
 
 struct UiBuf { VkBuffer b = VK_NULL_HANDLE; VkDeviceMemory m = VK_NULL_HANDLE; VkDeviceSize size = 0; };
-struct RejPair { VkBuffer a = VK_NULL_HANDLE, c = VK_NULL_HANDLE; };   // the V2 masks of prev / curr, bound to synth sets 11 / 12
+struct RejPair { VkBuffer a = VK_NULL_HANDLE, c = VK_NULL_HANDLE; };   // the V2 masks of prev / curr, bound to 11 / 12 of synth sets (V4: of its estimate set too)
 struct UiBox { int x, y, w, h; bool operator==(const UiBox& o) const { return x == o.x && y == o.y && w == o.w && h == o.h; } };
 // One observed real frame: the clean copy, the mask of the box (full res) and, whole screen, of the whole frame.
 struct UiEntry {
@@ -687,6 +688,7 @@ enum Pipe { P_LUMA, P_DOWN, P_MEDHIST, P_MEDHIST_WIDE, P_SEARCH, P_SEARCH_WIDE, 
             // MotionVersion::V4 (gpu/V4.md): its own estimate passes, the -DV4=1 builds of V3's occlusion, fill, projection and synthesis
             P_V4_PYR, P_V4_CODE, P_V4_CHECK, P_V4_COARSE, P_V4_SEARCH, P_V4_COARSE_TOP, P_V4_SEARCH_1,   // (the last two: v4_coarse with TOP = 1, v4_search with R = 1)
             P_V4_TREE, P_V4_CAM, P_V4_EDGE, P_V4_OCCL, P_V4_FILL, P_V4_KEEP, P_V4_PROJECT, P_V4_SYNTH, P_V4_SYNTH_B,
+            P_V4_UI,   // (CrosshairV2: the pasted UI out of V4's estimate, v4_ui.comp)
             P_COUNT };
 // The match and conv pipelines exist per activation storage (half: Settings::learnedHalf, specialization constant ML_HALF); convs per
 // shape (0 = first, 14 -> w; 1 = hidden, w -> w; 2 = last, w -> 2) and, but the last, whole or split (one output group per
@@ -1995,6 +1997,7 @@ bool Interpolator::Impl::motionEnsure() {
         spv[P_V4_OCCL].sp = SPV(v3_occl_4);
         spv[P_V4_FILL].sp = SPV(v3_fill_4);
         spv[P_V4_KEEP].sp = SPV(v4_keep);
+        spv[P_V4_UI].sp = SPV(v4_ui);
         spv[P_V4_PROJECT].sp = SPV(v3_project_4);
         spv[P_V4_SYNTH] = {cs.v4Synth, spec};
         spv[P_V4_SYNTH_B] = {cs.v4SynthB, spec};   // (empty = this format has no nets: the rule)
@@ -2061,7 +2064,7 @@ bool Interpolator::Impl::v35Ensure() {
     return true;
 }
 
-// setDebugV4 (V4 selected or its group live): the V3 pipelines its bits run in place of V4's, in V4's group, as v35Ensure (bit 3 needs none).
+// setDebugV4 (V4 selected or its group live): the V3 pipelines its bits run in place of V4's, in V4's group, as v35Ensure (bits 3 and 4 need none).
 bool Interpolator::Impl::v4Ensure() {
     MotionGroup& g = mo[(int)MotionVersion::V4];
     const struct { uint32_t bit; Pipe p; Spv sp; const VkSpecializationInfo* sc; } list[] = {
@@ -2445,7 +2448,7 @@ bool Interpolator::recordDebugV3Weights(VkCommandBuffer cb, Frame prev, Frame cu
 }
 
 bool Interpolator::setDebugV4(uint32_t off) {
-    if (!m || off > 15) return false;
+    if (!m || off > 31) return false;
     const uint32_t old = m->v4Off;
     m->v4Off = off;
     if (m->mo[(int)MotionVersion::V4].live && !m->v4Ensure()) { m->v4Off = old; return false; }
@@ -2544,7 +2547,7 @@ VkDescriptorSet Interpolator::Impl::takeSet(int ring, Frame prev, Frame curr, Fr
         add(9, SMP).pImageInfo = &ii[4];
         if (synth) add(10, IMG).pImageInfo = &ii[5];
     }
-    if (synth) {   // the V2 masks of the pair (warp tap rejection)
+    if (synth || rej.c) {   // the V2 masks of the pair (warp tap rejection; an estimate set only for V4's v4_ui)
         add(11, BUF).pBufferInfo = &rj[0];
         add(12, BUF).pBufferInfo = &rj[1];
     }
@@ -2733,9 +2736,10 @@ void recordV2Estimate(Rec& r, const std::vector<Level>& lv) {
     t.cbar();
     t.stamp("v2 pixel field");
 }
-// MotionVersion::V4's estimate after luma, the static mask and CrosshairV2's luma fill (shared with V3): exactly gpu/V4.md section 1's order, `|` there = cbar() here.
+// MotionVersion::V4's estimate after luma and CrosshairV2's luma fill (shared with V3): exactly gpu/V4.md section 1's order, `|` there = cbar() here. um = curr's
+// UI entry when its pasted UI leaves the estimate (v4_ui; the set then holds the pair's masks), else null.
 // V3's own passes get V3's push block as V3 records them; V4's get pc.n = T. setDebugV4's bits swap V3's passes in.
-void recordV4Estimate(Rec& r) {
+void recordV4Estimate(Rec& r, const UiEntry* um) {
     Interpolator::Impl& I = r.I;
     const V3Layout V = v3Layout(I.W, I.H, I.set.flowScale);
     const V4Layout L = v4Layout(I.W, I.H, I.set.flowScale);
@@ -2745,6 +2749,19 @@ void recordV4Estimate(Rec& r) {
     const int pt = I.set.flowScale == 4 ? 4 : 8;
     r.runV3(P_V3_PLANES, v3, divUp(V.fw, pt), divUp(V.fh, pt));
     r.cbar();
+    r.stamp("v4 planes");
+    if (um) {   // rewrites level 0 of the planes and the luma around the mask: before everything that reads them
+        const UiBox& w = um->wr;
+        const int S = (int)I.set.flowScale;
+        const int x0 = std::max(w.x - 1, 0) / S, x1 = std::min((w.x + w.w) / S, V.fw - 1);   // the cells that can be UI
+        const int y0 = std::max(w.y - 1, 0) / S, y1 = std::min((w.y + w.h) / S, V.fh - 1);
+        r.runV3(P_V4_UI, v3, divUp(x1 - x0 + 1, 8), divUp(y1 - y0 + 1, 8));
+        r.cbar();
+        r.stamp("ui_fill");
+    }
+    V3PC sv = v3;   // V2's static-structure mask (first read by v4_tree at level 1), from the luma without the pasted UI
+    sv.fIn = I.set.v2StaticMask ? 0 : 1;   // v2_static.comp: 1 = write an empty mask (Settings::v2StaticMask off)
+    r.runV3(P_V2_STATIC, sv, divUp(I.fw, 16), divUp(I.fh, 16));   // (beside the first pyramid dispatch: it reads the luma, that one the planes)
     r.runV3(P_V4_PYR, v, divUp(L.w[1], 16), divUp(L.h[1], 16), 2);   // levels 1 .. 5
     if (L.T > 5) {
         r.cbar();   // (the second dispatch reads level 5)
@@ -3274,7 +3291,15 @@ bool Interpolator::recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr) {
             estC = I.uiE[ec].frame();
         }
     }
-    VkDescriptorSet set = I.takeSet(Impl::R_EST, estP, estC, Frame());
+    // V4: the pasted UI of a CrosshairV2 pair leaves the estimate (shaders/v4_ui.comp; setDebugV4 bit 4: it stays). Not with a work rectangle higher than
+    // half the frame: while the camera stands still most of the picture's texture counts as UI there.
+    const UiEntry* um = nullptr;
+    RejPair estMasks;
+    if (I.mv4() && ui && !(I.v4Off & 16)) {
+        const UiEntry &a = I.uiE[ep], &c = I.uiE[ec];
+        if (a.v2 && c.v2 && a.hasBox && c.hasBox && 2 * c.wr.h <= (int)I.H) { um = &c; estMasks = {a.box.b, c.box.b}; }
+    }
+    VkDescriptorSet set = I.takeSet(Impl::R_EST, estP, estC, Frame(), false, estMasks);
     I.haveEst = true;
     I.estPrev = prev.view;
     I.estCurr = curr.view;
@@ -3296,7 +3321,7 @@ bool Interpolator::recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr) {
     r.run(P_LUMA, divUp(l0.w, lt), divUp(l0.h, lt));
     r.cbar();
     r.stamp("luma");
-    if (I.v3Like()) {
+    if (I.mv3()) {
         // V3 (gpu/V3.md E2): V2's static-structure mask (v2_static.comp, unchanged) into V3B_AUX's S / s8 words, from the real frames' luma, before
         // CrosshairV2's estimate fill takes the UI out of it (so a static crosshair is seen as static). Same ordering as V2's block below.
         V3PC sv = r.v3pc();
@@ -3324,7 +3349,7 @@ bool Interpolator::recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr) {
         r.stamp("ui_fill");
     }
     if (I.mv4()) {
-        recordV4Estimate(r);
+        recordV4Estimate(r, um);
         return true;
     }
     if (I.mv3()) {
