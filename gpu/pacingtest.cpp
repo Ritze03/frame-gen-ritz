@@ -4690,6 +4690,7 @@ namespace
 		std::function<double( double )> vx = PlayX, vy = PlayY;     // px / s at kTurnK
 		double gainY = kTurnK;                  // what the camera does with a vertical count
 		double zoomAt = 1e9, zoom = 1.0, freezeAt = 1e9, spectateAt = 1e9;
+		double offAt = 1e9;                     // mouseTurn is switched off here
 		double menuFrom = 1e9, menuTo = 1e9;    // fits of this span report no motion
 		// Spectating until here; then the camera follows the mouse again, with k x backZoom.
 		double backAt = 1e9, backZoom = 1.0;
@@ -4816,7 +4817,7 @@ namespace
 				in.costGuard = false;
 				if ( feed )
 				{
-					in.mouseTurn = mouseTurn;
+					in.mouseTurn = mouseTurn && now < offAt;
 					in.pointerCaptured = captured;
 					in.mouse = ev.data();
 					in.mouseCount = int( ev.size() );
@@ -5281,6 +5282,7 @@ TEST_CASE( "turn: disturbed fits never switch it off", "[turn]" )
 			CHECK( lo >= -0.25 );
 			CHECK( hi <= 0.13 );
 			CHECK( notReady == 0.0 );
+			CHECK( full );
 			CHECK_FALSE( fell );
 		}
 }
@@ -5562,6 +5564,164 @@ TEST_CASE( "turn: what never goes into use", "[turn]" )
 		CHECK( h.log.back().r.mouseMatch > 0.9f );
 		CHECK( h.ReadyAt() < 0.0 );
 	}
+}
+
+TEST_CASE( "turn: a factor that drops is not used for long", "[turn]" )
+{
+	// The camera's px per count falls (a lower sensitivity, a slow scope); play goes on for 30 s.
+	const double at = 6.0;
+	for ( double fps : { 60.0, 155.0 } )
+		for ( double speed : { 1.0, 0.4 } )
+			for ( double drop : { 0.5, 0.3, 0.2 } )
+			{
+				INFO( "fps " << fps << " speed " << speed << " drop " << drop );
+				TurnGame g;
+				g.fps = fps;
+				g.seconds = at + 30.0;
+				g.zoomAt = at;
+				g.zoom = drop;
+				g.vx = [=]( double s ) { return ( s < at ? 1.0 : speed ) * PlayX( s ); };
+				g.vy = [=]( double s ) { return ( s < at ? 1.0 : speed ) * PlayY( s ); };
+				g.Run();
+				double tooLarge = 0.0;
+				bool before = false, wrongLate = false;
+				for ( const TurnGame::Row &r : g.log )
+				{
+					const double of = r.r.mouseGain / ( kTurnK * drop );     // in use / true
+					before = before || ( r.t < at && r.r.mouseStrength == 1.0f );
+					if ( r.t >= at && r.r.mouseStrength > 0.5f && of > 1.5 )
+						tooLarge += 1.0 / g.refreshHz;
+					if ( r.t >= at + 20.0 && r.r.mouseReady && r.r.mouseStrength > 0.0f )
+						wrongLate = wrongLate || of > 1.5 || of < 0.7;
+				}
+				const Pacer::Report &r = g.log.back().r;
+				std::printf( "  [turn] drop to x%.1f %3.0f fps, hand x%.1f: too large and on for %.2f s, at the end %s, in use / true %.2f\n",
+					drop, fps, speed, tooLarge, r.mouseReady ? "ready" : "not ready", r.mouseGain / ( kTurnK * drop ) );
+				CHECK( before );
+				CHECK( tooLarge < 7.0 );          // measured: 0.9 .. 5.7 s
+				CHECK_FALSE( wrongLate );
+			}
+}
+
+TEST_CASE( "turn: frames that stop end the turn and the painting; it fades in when they come back", "[turn]" )
+{
+	for ( double fps : { 60.0, 155.0 } )
+		for ( bool moving : { true, false } )
+		{
+			INFO( "fps " << fps << " moving " << moving );
+			const int at = int( 5.0 * fps );      // this frame comes 3 s late
+			TurnGame g;
+			g.fps = fps;
+			g.seconds = 10.0;
+			g.catchUp = 1.0f;
+			g.vx = [moving]( double s ) { return s < 4.0 ? PlayX( s ) : moving ? 400.0 : 0.0; };
+			g.vy = []( double s ) { return s < 4.0 ? PlayY( s ) : 0.0; };
+			g.lateMs = [at]( int id ) { return id == at ? 3000.0 : 0.0; };
+			g.Run();
+			REQUIRE( g.arr.size() > size_t( at ) );
+			const double tLast = g.arr[ at - 1 ], tCome = g.arr[ at ];
+			REQUIRE( tCome - tLast > 2.9 );
+			// 0.5 s, the fade, one paint (the ticks round both ends).
+			const double tStop = tLast + 0.5 + 0.1 + 3.0 / g.refreshHz;
+			const TurnGame::Row *end = nullptr;
+			bool on = false;
+			int late = 0;
+			double last = 0.0, lastT = tCome, jump = -1e9, off = 0.0;
+			float first = -1.0f;
+			for ( const TurnGame::Row &r : g.log )
+			{
+				if ( r.t < tCome )
+				{
+					on = on || ( r.t > tLast + 0.45 && r.t < tLast + 0.5 && r.r.mouseStrength == 1.0f );
+					late += r.t > tStop && r.d.newOutput ? 1 : 0;
+					end = &r;
+					continue;
+				}
+				if ( r.t > tCome + 0.4 )
+					break;
+				jump = std::max( jump, double( r.r.mouseStrength ) - last - ( r.t - lastT ) / 0.15 );
+				last = r.r.mouseStrength;
+				lastT = r.t;
+				if ( !r.d.newOutput || r.d.t == 1.0f )
+					continue;
+				if ( first < 0.0f )
+					first = std::hypot( r.d.turnX, r.d.turnY );
+				double x, y;
+				g.Content( r.d, x, y );
+				off = std::max( off, std::fabs( r.d.turnX - r.r.mouseStrength * ( g.CamX( r.T ) - x ) ) );
+			}
+			REQUIRE( end != nullptr );
+			CHECK( on );                              // not before the 0.5 s
+			CHECK( end->t <= tStop );
+			CHECK( end->r.mouseStrength == 0.0f );
+			CHECK( end->d.t == 1.0f );
+			CHECK( end->d.showId == uint64_t( at - 1 ) );
+			CHECK( end->d.turnX == 0.0f );
+			CHECK_FALSE( end->d.repaintNext );
+			CHECK( late == 0 );
+			CHECK( first >= 0.0f );
+			CHECK( first < 0.25f );
+			CHECK( jump < 1e-4 );
+			CHECK( off < 1.0 );
+			CHECK( g.log.back().r.mouseStrength == 1.0f );
+		}
+}
+
+TEST_CASE( "turn: switched off in the middle of play: the decisions of a pacer that never had it", "[turn]" )
+{
+	for ( double fps : { 30.0, 155.0, 240.0 } )
+		for ( bool skippable : { false, true } )
+		{
+			INFO( "fps " << fps << " skippable " << skippable );
+			TurnGame g, plain;
+			for ( TurnGame *h : { &g, &plain } )
+			{
+				h->fps = fps;
+				h->skippable = skippable;
+				h->paintLeadMs = 2.0;
+				h->paintJitterMs = 0.5;
+			}
+			g.offAt = 4.0;
+			plain.mouseTurn = false;
+			g.Run();
+			plain.Run();
+			std::map<double, const Pacer::Decision *> want;
+			for ( const TurnGame::Row &r : plain.log )
+				want[ r.t ] = &r.d;
+			int n = 0, extra = 0, nDiff = 0;
+			bool on = false;
+			uint64_t shift = 0;
+			for ( const TurnGame::Row &r : g.log )
+			{
+				on = on || ( r.t < g.offAt && r.r.mouseStrength == 1.0f );
+				// (Some ms on: the first paint that starts after offAt, then the next new output.)
+				if ( r.t < g.offAt + 0.01 || ( n == 0 && !r.d.newOutput ) )
+					continue;
+				const auto it = want.find( r.t );
+				Pacer::Decision d = r.d;
+				// The current frame once more, without its turn (in a paint of its own, or one
+				// that the other pacer repeats).
+				if ( d.newOutput && ( it == want.end() || !it->second->newOutput ) && extra == 0 )
+				{
+					extra++;
+					continue;
+				}
+				if ( it == want.end() )
+				{
+					nDiff++;
+					continue;
+				}
+				const Pacer::Decision &p = *it->second;
+				// outId counts the outputs, and the turned pacer may have had more of them.
+				if ( n++ == 0 )
+					shift = d.outId - p.outId;
+				d.outId -= shift;
+				nDiff += SameTurnDecision( d, p ) ? 0 : 1;
+			}
+			CHECK( on );
+			CHECK( n > 100 );
+			CHECK( nDiff == 0 );
+		}
 }
 
 namespace
