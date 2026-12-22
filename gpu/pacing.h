@@ -318,6 +318,7 @@
 #include <cmath>
 #include <cstdint>
 #include <climits>
+#include <cstdlib>
 
 namespace framegen::pacing
 {
@@ -413,50 +414,41 @@ namespace framegen::pacing
 	constexpr int     kMouseRing      = 1024;
 	constexpr int64_t kMouseMergeNs   = 500'000;
 	constexpr int64_t kMouseSpreadNs  = 8 * int64_t( kNsPerMs );
-	// The calibration: consecutive pairs summed to blocks of at least kMouseBlockNs, kMouseLags
-	// candidate lags kMouseLagStepNs apart (the first guess: index kMouseLagStart), a noise floor
-	// of kMouseNoise x the picture width, a memory of kMouseMemory units of information.
+	// The calibration: consecutive pairs summed to blocks of at least kMouseBlockNs; what is learned
+	// from is the change of speed from one block to the next, with a noise floor of kMouseNoise x
+	// the picture width and a memory of kMouseMemory units of information. The
+	// kMouseLags candidate lags lie kMouseLagsPer to a frame interval of the game, but at least
+	// kMouseLagMinNs apart (first guess: index kMouseLagStart), because the lag goes with the
+	// frame time: in Counter-Strike 2 it was 26 / 18 / 10 ms at 40 / 60 / 100 fps, and as a
+	// number of ms it was wrong for seconds after every change of the frame rate.
 	constexpr int64_t kMouseBlockNs   = 40 * int64_t( kNsPerMs );
-	constexpr int     kMouseLags      = 21;
-	constexpr int64_t kMouseLagStepNs = 2 * int64_t( kNsPerMs );
-	constexpr int     kMouseLagStart  = 5;
-	constexpr double  kMouseNoise     = 0.10;
-	constexpr double  kMouseMemory    = 4.0;
+	constexpr int     kMouseLags      = 41;
+	constexpr int     kMouseLagsPer   = 8;
+	constexpr int64_t kMouseLagMinNs  = 1'250'000;
+	constexpr int     kMouseLagStart  = 8;
+	constexpr double  kMouseNoise     = 0.02;
+	constexpr double  kMouseMemory    = 8.0;
 	constexpr double  kMouseLagSwitch = 0.9;    // a new lag's mismatch must be below this share of the current one's
-	constexpr double  kMouseReadyInfo = 2.0;
-	constexpr double  kMouseReady     = 0.8;    // match (r squared) to become ready ...
-	constexpr double  kMouseLost      = 0.5;    // ... and to stop being it
-	// Replacing a factor that was in use (while not ready) asks for more: a chance match, mostly a
-	// spectated pan next to a steady hand, would otherwise take its place.
-	constexpr double  kMouseAgainInfo = 2.5;
-	constexpr double  kMouseAgain     = 0.85;
-	// The centred match says something only if the picture's motion varies: at least this share of
-	// its energy is left without its average (blocks differ in length, so a steady pan "varies" too).
-	constexpr double  kMouseVaries    = 0.10;
+	constexpr double  kMouseReadyInfo = 2.5;
+	constexpr double  kMouseReady     = 0.8;    // match (r squared) to go into use,
+	constexpr double  kMouseAgain     = 0.85;   // and to replace a factor that was in use
+	constexpr double  kMouseLost      = 0.5;    // below this the estimate starts afresh
 	constexpr double  kMouseInverted  = 0.3;    // the vertical axis is inverted below -this x its own energy,
 	constexpr double  kMouseInvertMin = 0.5;    // once that energy is this much
-	// Does the picture follow the mouse, judged per block with what is in use (p = k x counts). A
-	// miss (sideways): off by more than kMouseMissNoise x width (per kMouseBlockNs) +
-	// kMouseMissShare x |p|; two in a row. The hit sum (both axes) goes up by the block's weight,
-	// (|p| / (kMouseHitPx x width))^2 at most 1, when off by at most kMouseHitShare x |p|, down when
-	// off by more than kMouseAgainstShare x |p|; kMouseHitSum of it says the factor still holds.
-	constexpr double  kMouseMissNoise    = 0.05;
-	constexpr double  kMouseMissShare    = 0.5;
-	constexpr double  kMouseHitPx        = 0.02;
-	constexpr double  kMouseHitShare     = 0.35;
-	constexpr double  kMouseAgainstShare = 0.6;
-	constexpr double  kMouseHitSum       = 3.0;
-	// Follows too little (sideways, while ready): the picture moved less than this share of what
-	// the factor in use predicts, over a memory of kMouseFollowMemory units of information, once
-	// there is kMouseFollowInfo of it.
-	constexpr double  kMouseFollowShare  = 0.65;
-	constexpr double  kMouseFollowMemory = 2.0;
-	constexpr double  kMouseFollowInfo   = 1.0;
+	// Does the picture follow the mouse? A running sum of log-likelihood ratios, one per block
+	// (at most kMouseFollowStep either way), kept between 0 (no) and kMouseFollow (yes); the
+	// answer changes only when it reaches the other end. Noise floor: kMouseFollowNoise x width.
+	constexpr double  kMouseFollow      = 3.0;
+	constexpr double  kMouseFollowStep  = 2.0;
+	constexpr double  kMouseFollowNoise = 0.01;
 	// The quick gate (a menu): consecutive pairs are summed until they should have moved more than
-	// kMouseGatePx x width; less than kMouseGateShare of that measured, twice in a row, shuts it.
+	// kMouseGatePx x width; less than kMouseGateShare of that measured (and less than
+	// kMouseGateStill x width: an absurd factor must not keep it shut), twice in a row, shuts it.
 	// (Summed, because one pair of a fast game never moves that far.)
 	constexpr double  kMouseGatePx    = 0.005;
 	constexpr double  kMouseGateShare = 0.05;
+	constexpr double  kMouseGateStill = 0.001;  // ... and less than this x width
+	constexpr double  kMouseMaxGain   = 0.005;  // more px per count than this x width is a chance match
 	constexpr double  kMouseRampUpMs  = 150.0;
 	constexpr double  kMouseRampDownMs = 100.0;
 	// The time the counts are taken up to: at least `lead` before V, a slowly falling maximum of
@@ -916,14 +908,15 @@ namespace framegen::pacing
 	// The interpolated picture is turned as a whole by what the mouse has done since:
 	//   turn = strength x k x [ N(T) - ((1 - t) N(A - L) + t N(B - L)) ]
 	// N(x): the summed counts up to x; k: px at the picture's centre per count; L: the game's lag;
-	// A, B: the pair's arrivals; T: the instant the shown view is of. This class keeps N and T and
-	// learns k and L from the renderer's camera fits.
+	// A, B: the pair's arrivals; T: the instant the shown view is of; strength: 0 .. the host's
+	// amount. This class keeps N and T and learns k and L from the renderer's camera fits. L is
+	// kept in candidate steps, which are a share of the game's frame interval.
 	class MouseTurn
 	{
 	public:
 		// Every paint; V: when it is shown. bOn: Inputs::mouseTurn. Not on or not captured: the
-		// events are dropped.
-		void Paint( bool bOn, bool bCaptured, const MouseEvent *pEv, int nEv, int64_t nNow, int64_t V, float flCatchUp )
+		// events are dropped. flAmount: Inputs::mouseAmount.
+		void Paint( bool bOn, bool bCaptured, const MouseEvent *pEv, int nEv, int64_t nNow, int64_t V, float flCatchUp, float flAmount )
 		{
 			// (After a raw paint the ramp starts from this one.)
 			const double flDtMs = m_bPainted && !m_bRaw ? std::min( std::max( double( nNow - m_nPaintAt ) / 1e6, 0.0 ), 50.0 ) : 0.0;
@@ -945,12 +938,10 @@ namespace framegen::pacing
 				for ( int i = 0; pEv && i < nEv; i++ )
 					Add( pEv[ i ] );
 			}
-			if ( !bOn )
-				m_flStrength = 0.0;
-			else if ( Wanted() )
-				m_flStrength = std::min( m_flStrength + flDtMs / kMouseRampUpMs, 1.0 );
-			else
-				m_flStrength = std::max( m_flStrength - flDtMs / kMouseRampDownMs, 0.0 );
+			m_flAmount = std::isfinite( flAmount ) ? std::min( std::max( double( flAmount ), 0.0 ), 1.0 ) : 0.0;
+			const double flTo = bOn && Wanted() ? m_flAmount : 0.0;
+			m_flStrength = !bOn ? 0.0 : m_flStrength < flTo ? std::min( m_flStrength + flDtMs / kMouseRampUpMs, flTo ) :
+				std::max( m_flStrength - flDtMs / kMouseRampDownMs, flTo );
 
 			// T = V - max((1 - catchUp) L, lead), never above now, never going back.
 			if ( !m_bTimed )
@@ -974,8 +965,13 @@ namespace framegen::pacing
 			m_bRaw = true;
 		}
 
-		void Arrived( uint64_t ulId, int64_t nArrival )
+		// flIntervalMs: the game's steady frame interval (0: not known yet).
+		void Arrived( uint64_t ulId, int64_t nArrival, double flIntervalMs )
 		{
+			// (Only a real change of the frame rate: following every wobble would make the turn wobble.)
+			const int64_t nStep = std::max( int64_t( flIntervalMs * 1e6 / kMouseLagsPer ), kMouseLagMinNs );
+			if ( flIntervalMs > 0.0 && std::llabs( nStep - m_nLagStep ) > m_nLagStep / 20 )
+				m_nLagStep = nStep;
 			if ( m_nArr == kMouseArrivals )
 			{
 				for ( int i = 1; i < m_nArr; i++ )
@@ -1015,7 +1011,7 @@ namespace framegen::pacing
 			// Unknown or out of order, invalid, or a span the pointer was not captured for
 			// (or older than the store): never a sample.
 			if ( j < 0 || !bValid || !std::isfinite( sx ) || !std::isfinite( sy ) || !( flWidth > 0.0 ) || m_nFrom == INT64_MAX ||
-				a - ( kMouseLags - 1 ) * kMouseLagStepNs < m_nFrom )
+				a - ( kMouseLags - 1 ) * m_nLagStep < m_nFrom )
 			{
 				m_bBlock = false;
 				return;
@@ -1032,7 +1028,7 @@ namespace framegen::pacing
 			const double flShould = std::fabs( m_flGateShould );
 			if ( flShould > kMouseGatePx * flWidth )
 			{
-				m_Cal.nStill = std::fabs( m_flGateDid ) < kMouseGateShare * flShould ? std::min( m_Cal.nStill + 1, 2 ) : 0;
+				m_Cal.nStill = std::fabs( m_flGateDid ) < std::min( kMouseGateShare * flShould, kMouseGateStill * flWidth ) ? std::min( m_Cal.nStill + 1, 2 ) : 0;
 				if ( m_Cal.nStill == 0 )
 					m_Cal.bShut = false;
 				else if ( m_Cal.nStill == 2 )
@@ -1077,15 +1073,28 @@ namespace framegen::pacing
 			outY = float( ( m_Cal.bInverted ? -k : k ) * ( y - ( ya + t * ( yb - ya ) ) ) );
 		}
 
+		// The whole turn of the pair with arrivals a, b: how far the mouse moved the content between them.
+		void PairTurn( int64_t a, int64_t b, float &outX, float &outY ) const
+		{
+			outX = outY = 0.0f;
+			if ( !m_bOn || !( m_flAmount > 0.0 ) || !Wanted() )
+				return;
+			double xa, ya, xb, yb;
+			Sum( a - LagNs(), xa, ya );
+			Sum( b - LagNs(), xb, yb );
+			outX = float( m_Cal.k * ( xb - xa ) );
+			outY = float( ( m_Cal.bInverted ? -m_Cal.k : m_Cal.k ) * ( yb - ya ) );
+		}
+
 		// Is a turn in play (so a real frame that is shown must not end the painting)?
-		bool Active() const { return m_bOn && ( m_flStrength > 0.0 || Wanted() ); }
+		bool Active() const { return m_bOn && ( m_flStrength > 0.0 || ( m_flAmount > 0.0 && Wanted() ) ); }
 
 		bool     Ready() const { return m_Cal.bReady; }
 		double   Strength() const { return m_flStrength; }
 		double   Gain() const { return m_Cal.k; }           // in use
 		bool     Inverted() const { return m_Cal.bInverted; }
-		int64_t  LagNs() const { return m_Cal.nLag * kMouseLagStepNs; }   // in use
-		double   Match() const { return Match( m_Cal.est.nLag ); }        // the estimate's
+		int64_t  LagNs() const { return int64_t( m_Cal.flLag * double( m_nLagStep ) ); }   // in use
+		double   Match() const { return m_Cal.est.Match( m_Cal.est.nLag ); }   // the estimate's
 		uint32_t Fits() const { return m_Cal.nFits; }
 
 	private:
@@ -1096,9 +1105,17 @@ namespace framegen::pacing
 			double sxx[ kMouseLags ] = {};
 			double sxy[ kMouseLags ] = {};
 			double syy = 0.0, info = 0.0, k = 0.0;
-			double sx[ kMouseLags ] = {};    // the weighted sums of N, of S and of the weights:
-			double sy = 0.0, sw = 0.0;       // for the match with the averages taken out
 			int    nLag = kMouseLagStart;
+			double Match( int c ) const
+			{
+				const double d = sxx[ c ] * syy;
+				return d > 0.0 ? sxy[ c ] * sxy[ c ] / d : 0.0;
+			}
+		};
+		struct Block                             // the counts at each lag and the measured shift, per kMouseBlockNs
+		{
+			int64_t end = INT64_MIN;
+			double  x[ kMouseLags ] = {}, y[ kMouseLags ] = {}, sx = 0.0, sy = 0.0;
 		};
 		struct Calibration
 		{
@@ -1106,11 +1123,11 @@ namespace framegen::pacing
 			// IN USE: the estimate's while that is good, kept while it is not.
 			double   k = 0.0;
 			int      nLag = kMouseLagStart;
+			double   flLag = kMouseLagStart;    // the same, between the candidates
 			double   vxy = 0.0, vyy = 0.0;      // the vertical axis against k
 			bool     bReady = false, bInverted = false, bShut = false;
-			int      nStill = 0, nMiss = 0;
-			double   flHit = 0.0;               // the hit sum, 0 .. kMouseHitSum
-			double   flDid = 0.0, flDue = 0.0;  // follows too little: measured against predicted
+			int      nStill = 0;
+			double   flFollow = 0.0;            // 0 .. kMouseFollow
 			uint32_t nFits = 0;
 		};
 
@@ -1180,94 +1197,56 @@ namespace framegen::pacing
 			y = p.y + f * ( e.y - p.y );
 		}
 
-		double Match( int c ) const
-		{
-			const Estimate &e = m_Cal.est;
-			const double d = e.sxx[ c ] * e.syy;
-			return d > 0.0 ? e.sxy[ c ] * e.sxy[ c ] / d : 0.0;
-		}
-
-		// The estimate's match with the averages taken out, 0 unless it has the sign of its k.
-		double Centred() const
-		{
-			const Estimate &e = m_Cal.est;
-			const int c = e.nLag;
-			const double vx = e.sxx[ c ] - e.sx[ c ] * e.sx[ c ] / e.sw, vs = e.syy - e.sy * e.sy / e.sw;
-			const double cov = e.sxy[ c ] - e.sx[ c ] * e.sy / e.sw;
-			return vx > 0.0 && vs > kMouseVaries * e.syy && ( cov > 0.0 ) == ( e.k > 0.0 ) ? cov * cov / ( vx * vs ) : 0.0;
-		}
-
 		// One block (start, end] with the measured shift S: judged with what is in use, then learned.
+		// Both from the CHANGE of speed since the block right before it: next to a wall the player's
+		// own steps move the picture far more than the mouse does, but evenly, or at other moments.
 		void Learn( int64_t nStart, int64_t nEnd, double Sx, double Sy, double flWidth )
 		{
-			double nx[ kMouseLags ], ny[ kMouseLags ];
-			bool bMoved = false;
+			const double f = double( kMouseBlockNs ) / double( nEnd - nStart );
+			Block b;
+			b.end = nEnd;
+			b.sx = f * Sx;
+			b.sy = f * Sy;
 			for ( int c = 0; c < kMouseLags; c++ )
 			{
 				double x0, y0, x1, y1;
-				Sum( nStart - c * kMouseLagStepNs, x0, y0 );
-				Sum( nEnd - c * kMouseLagStepNs, x1, y1 );
-				nx[ c ] = x1 - x0;
-				ny[ c ] = y1 - y0;
-				bMoved = bMoved || nx[ c ] != 0.0;
+				Sum( nStart - c * m_nLagStep, x0, y0 );
+				Sum( nEnd - c * m_nLagStep, x1, y1 );
+				b.x[ c ] = f * ( x1 - x0 );
+				b.y[ c ] = f * ( y1 - y0 );
+			}
+			std::swap( b, m_Before );
+			if ( b.end != nStart )
+				return;
+			bool bMoved = false;
+			for ( int c = 0; c < kMouseLags; c++ )
+			{
+				b.x[ c ] = m_Before.x[ c ] - b.x[ c ];
+				b.y[ c ] = m_Before.y[ c ] - b.y[ c ];
+				bMoved = bMoved || b.x[ c ] != 0.0;
 			}
 			if ( !bMoved )
-				return;                     // a resting mouse says nothing
+				return;                     // a steady mouse says nothing
+			const double dx = m_Before.sx - b.sx, dy = m_Before.sy - b.sy;
 			Calibration &m = m_Cal;
 			Estimate &e = m.est;
 
-			// Does the picture follow? Two misses: not ready (spectating: it turns on its own),
-			// and the estimate starts afresh, but only then: after a real change of the factor
-			// every flick misses. Enough hits while not ready: what is in use still holds.
-			bool bMiss = false;
+			// Is the measured change nearer to the predicted one than to none at all? Heavy-tailed:
+			// one that is far from both (the wall) says next to nothing.
 			if ( m.k != 0.0 )
 			{
-				const double px = m.k * nx[ m.nLag ], py = ( m.bInverted ? -m.k : m.k ) * ny[ m.nLag ];
-				// A factor that is too large makes every turn overshoot and swing back. One that
-				// is too small only makes the turn weaker, so there is no rule for that side.
-				if ( m.bReady )
+				const double s = kMouseFollowNoise * flWidth, d = dx - m.k * b.x[ m.nLag ];
+				const double q = std::log( ( s * s + dx * dx ) / ( s * s + d * d ) );
+				m.flFollow = std::min( std::max( m.flFollow + std::min( std::max( q, -kMouseFollowStep ), kMouseFollowStep ), 0.0 ), kMouseFollow );
+				if ( m.bReady ? m.flFollow <= 0.0 : m.flFollow >= kMouseFollow )
 				{
-					const double s0 = kMouseNoise * flWidth, w = 1.0 / ( s0 * s0 + px * px ), u = w * px * px;
-					const double l = kMouseFollowMemory / ( kMouseFollowMemory + u );
-					m.flDid = l * m.flDid + w * Sx * px;
-					m.flDue = l * m.flDue + u;
-					if ( m.flDue >= kMouseFollowInfo && m.flDid < kMouseFollowShare * m.flDue )
-					{
-						m.bReady = false;      // what is in use stays stored
-						Restart();
-					}
-				}
-				const double P = std::hypot( px, py ), O = std::hypot( Sx - px, Sy - py );
-				const double flFull = kMouseHitPx * flWidth, wh = std::min( P * P / ( flFull * flFull ), 1.0 );
-				const bool bHit = wh > 0.0 && O <= kMouseHitShare * P;
-				if ( O > kMouseAgainstShare * P )
-					m.flHit = std::max( m.flHit - wh, 0.0 );
-				bMiss = std::fabs( Sx - px ) > kMouseMissNoise * flWidth * double( nEnd - nStart ) / double( kMouseBlockNs ) + kMouseMissShare * std::fabs( px );
-				if ( bMiss )
-				{
-					if ( ++m.nMiss >= 2 )
-					{
-						if ( m.bReady )
-							Restart();
-						m.bReady = false;
-						m.flHit = 0.0;
-					}
-				}
-				else if ( bHit )
-				{
-					if ( wh >= 1.0 )                // a small hit is often chance
-						m.nMiss = 0;
-					m.flHit = std::min( m.flHit + wh, kMouseHitSum );
-					if ( m.flHit >= kMouseHitSum && !m.bReady )
-					{
-						m.bReady = true;
-						Restart();
-					}
+					m.bReady = !m.bReady;
+					Restart();
 				}
 			}
 
-			// The estimate. A block weighs at most one unit of information, and new information
-			// pushes old out. Returns how much of the old to keep; w: the block's weight.
+			// The estimate, on the changes too. A block weighs at most one unit of information, and
+			// new information pushes old out. Returns how much of the old to keep; w: the block's weight.
 			const double s0 = kMouseNoise * flWidth;
 			auto Weigh = [s0]( double S, double p, double &w, double &u )
 			{
@@ -1276,51 +1255,48 @@ namespace framegen::pacing
 				return kMouseMemory / ( kMouseMemory + u );
 			};
 			double w, u;
-			const double l = Weigh( Sx, e.k * nx[ e.nLag ], w, u );
+			const double l = Weigh( dx, e.k * b.x[ e.nLag ], w, u );
 			for ( int c = 0; c < kMouseLags; c++ )
 			{
-				e.sxx[ c ] = l * e.sxx[ c ] + w * nx[ c ] * nx[ c ];
-				e.sxy[ c ] = l * e.sxy[ c ] + w * nx[ c ] * Sx;
-				e.sx[ c ] = l * e.sx[ c ] + w * nx[ c ];
+				e.sxx[ c ] = l * e.sxx[ c ] + w * b.x[ c ] * b.x[ c ];
+				e.sxy[ c ] = l * e.sxy[ c ] + w * b.x[ c ] * dx;
 			}
-			e.sy = l * e.sy + w * Sx;
-			e.sw = l * e.sw + w;
-			e.syy = l * e.syy + w * Sx * Sx;
+			e.syy = l * e.syy + w * dx * dx;
 			e.info = l * e.info + u;
 			int nBest = 0;
 			for ( int c = 1; c < kMouseLags; c++ )
-				if ( Match( c ) > Match( nBest ) )
+				if ( e.Match( c ) > e.Match( nBest ) )
 					nBest = c;
-			if ( 1.0 - Match( nBest ) < kMouseLagSwitch * ( 1.0 - Match( e.nLag ) ) )
+			if ( 1.0 - e.Match( nBest ) < kMouseLagSwitch * ( 1.0 - e.Match( e.nLag ) ) )
 				e.nLag = nBest;
 			e.k = e.sxx[ e.nLag ] > 0.0 ? e.sxy[ e.nLag ] / e.sxx[ e.nLag ] : 0.0;
 			// Into use. Only k < 0: the mouse to the right moves the content to the left. That
-			// halves the chance matches, and a turn the wrong way cannot happen.
-			if ( e.info >= kMouseReadyInfo )
+			// halves the chance matches, and a turn the wrong way cannot happen. Chance matches come
+			// from spectating: one is seldom near the factor that was in use (bFar: twice the
+			// information), and with a nearly still hand it is absurdly large (kMouseMaxGain).
+			const bool bFar = m.k != 0.0 && !( e.k / m.k > 0.5 && e.k / m.k < 2.0 );
+			if ( e.info >= kMouseReadyInfo && Match() < kMouseLost )
+				Restart();                         // that motion was not the mouse
+			else if ( e.info >= ( bFar ? 2.0 : 1.0 ) * kMouseReadyInfo && e.k < 0.0 && e.k > -kMouseMaxGain * flWidth && Match() >= ( m.k != 0.0 && !m.bReady ? kMouseAgain : kMouseReady ) )
 			{
-				const bool bAgain = m.k != 0.0 && !m.bReady;       // it would replace what was in use
-				const double flNeed = bAgain ? kMouseAgain : kMouseReady;
-				// Becoming ready also needs the centred match: a steady pan next to a steady hand
-				// says nothing.
-				if ( Match() >= flNeed && e.k < 0.0 && ( !bAgain || e.info >= kMouseAgainInfo ) && ( m.bReady || Centred() >= flNeed ) )
-				{
-					m.bReady = true;
-					m.k = e.k;
-					m.nLag = e.nLag;
-				}
-				else if ( Match() < kMouseLost )
-				{
-					m.bReady = false;              // that motion was not the mouse
-					Restart();
-				}
+				if ( !m.bReady )
+					m.flFollow = kMouseFollow;
+				m.bReady = true;
+				m.k = e.k;
+				m.nLag = e.nLag;
+				// The top of the parabola through the match at the best lag and its neighbours.
+				const int c = std::min( std::max( e.nLag, 1 ), kMouseLags - 2 );
+				const double q0 = e.Match( c - 1 ), q1 = e.Match( c ), q2 = e.Match( c + 1 ), q = q0 - 2.0 * q1 + q2;
+				m.flLag = q < 0.0 ? std::min( std::max( c + 0.5 * ( q0 - q2 ) / q, m.nLag - 0.5 ), m.nLag + 0.5 ) : m.nLag;
+				m.flLag = std::max( m.flLag, 0.0 );
 			}
 			// One gain for both axes: the vertical motion only says its sign. Not from a picture
 			// that does not follow; before anything is in use, against the estimate.
-			if ( bMiss )
+			if ( m.k != 0.0 && !m.bReady )
 				return;
-			const double p = m.k != 0.0 ? m.k * ny[ m.nLag ] : e.k * ny[ e.nLag ];
-			const double lv = Weigh( Sy, p, w, u );
-			m.vxy = lv * m.vxy + w * p * Sy;
+			const double p = m.k != 0.0 ? m.k * b.y[ m.nLag ] : e.k * b.y[ e.nLag ];
+			const double lv = Weigh( dy, p, w, u );
+			m.vxy = lv * m.vxy + w * p * dy;
 			m.vyy = lv * m.vyy + w * p * p;
 			if ( m.vyy >= kMouseInvertMin )
 				m.bInverted = m.vxy < -kMouseInverted * m.vyy;
@@ -1331,9 +1307,6 @@ namespace framegen::pacing
 		{
 			m_Cal.est = Estimate();
 			m_Cal.est.nLag = m_Cal.nLag;
-			m_Cal.flDid = m_Cal.flDue = 0.0;
-			m_Cal.nMiss = 0;
-			m_Cal.flHit = 0.0;
 		}
 
 		Entry    m_Ring[ kMouseRing ] = {};
@@ -1345,6 +1318,8 @@ namespace framegen::pacing
 		bool     m_bBlock = false;
 		uint64_t m_ulBlockLast = 0;
 		int64_t  m_nBlockStart = 0;
+		int64_t  m_nLagStep = kMouseLagMinNs;     // between candidate lags
+		Block    m_Before;                        // the last whole block
 		double   m_flBlockX = 0.0, m_flBlockY = 0.0;
 		double   m_flGateShould = 0.0, m_flGateDid = 0.0;   // the gate's run of pairs, px
 		Calibration m_Cal;
@@ -1352,7 +1327,7 @@ namespace framegen::pacing
 		int64_t  m_nPaintAt = 0;
 		int64_t  m_nT = INT64_MIN;                // the instant the last paint's view is of
 		double   m_flLead = 0.0;                  // ns
-		double   m_flStrength = 0.0;
+		double   m_flStrength = 0.0, m_flAmount = 0.0;
 	};
 
 	// ------------------------------------------------------------------
@@ -1432,6 +1407,9 @@ namespace framegen::pacing
 			bool   pointerCaptured = false;    // the mouse steers the camera
 			// 0..1: how much of the game's own lag the turn removes on top of the pacer's delay.
 			float  mouseCatchUp = 0.0f;
+			// 0..1: how much of the turn is shown (followed smoothly; 0 decides as if the feature
+			// were off, but it stays calibrated).
+			float  mouseAmount = 1.0f;
 
 			// --- video / timestamps mode (only read after OnFrame; see the header) ---
 			// The media clock: PTS p is to be shown at V = mediaOffsetNs + p / playbackRate.
@@ -1470,6 +1448,10 @@ namespace framegen::pacing
 			// full-resolution px, right / down positive (framegen::Turn; 0, 0 = none).
 			float turnX = 0.0f;
 			float turnY = 0.0f;
+			// How far the mouse moved the content between the pair's two frames, same units (0, 0:
+			// no pair, or no turn in play). For framegen::recordEstimate of that pair.
+			float pairTurnX = 0.0f;
+			float pairTurnY = 0.0f;
 		};
 
 		// Status, for a host's HUD / log (TakeStatus).
@@ -1509,8 +1491,9 @@ namespace framegen::pacing
 			//                       Informational: it does not gate `generating`.
 			float  steadyMultiplier = 0.0f;
 			bool   generating = false;
-			// The mouse turn: calibrated, its strength (0..1), the learned px per count and
-			// lag, how well they explain the picture (r squared), the last output's turn and
+			// The mouse turn: calibrated, its strength (0 .. mouseAmount), the learned px per count
+			// and lag, how well what is being learned explains the picture's changes of speed
+			// (r squared), the last output's turn and
 			// the camera fits used since Reset() or the last new stream or format.
 			bool   mouseReady = false;
 			float  mouseStrength = 0.0f;
@@ -1645,7 +1628,7 @@ namespace framegen::pacing
 			m_ulNewestId = ulFrameId;
 			m_bPending = true;
 			m_nArrivalsWin++;
-			m_Mouse.Arrived( ulFrameId, int64_t( tNs ) );
+			m_Mouse.Arrived( ulFrameId, int64_t( tNs ), m_Steady.Mature() || ( m_Steady.Valid() && m_Mouse.Gain() == 0.0 ) ? m_Steady.IntervalMs() : 0.0 );
 		}
 
 		// A paint is about to happen. `ulNewestId` is the real frame the host would
@@ -1661,7 +1644,7 @@ namespace framegen::pacing
 		Decision OnPaint( const Inputs &in, uint64_t ulNewestId, bool bPresentTick, bool bSkippable = false )
 		{
 			m_Mouse.Paint( in.mouseTurn, in.pointerCaptured, in.mouse, in.mouseCount, int64_t( in.now ),
-				int64_t( in.presentNs ? in.presentNs : in.now ), in.mouseCatchUp );
+				int64_t( in.presentNs ? in.presentNs : in.now ), in.mouseCatchUp, in.mouseAmount );
 
 			if ( !m_bPts && ulNewestId != m_ulNewestId )
 			{
@@ -1731,8 +1714,13 @@ namespace framegen::pacing
 					break;
 			}
 
+			d.pairTurnX = d.pairTurnY = 0.0f;
 			if ( m_bPts || m_Plan.realRate )
 				d.turnX = d.turnY = 0.0f;       // a repeat of an output from before
+			else if ( d.prevId != 0 )
+				for ( int j = 1; j < m_nHist; j++ )
+					if ( m_Hist[ j - 1 ].id == d.prevId && m_Hist[ j ].id == d.currId )
+						m_Mouse.PairTurn( m_Hist[ j - 1 ].arrival, m_Hist[ j ].arrival, d.pairTurnX, d.pairTurnY );
 			// Raw real frames: pass-through, warm-up, real rate, video, the first frame after a cut.
 			if ( m_Plan.state != State::Generate || m_Plan.realRate || m_bPts || m_nHist < 2 )
 				m_Mouse.Raw();

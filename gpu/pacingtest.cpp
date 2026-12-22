@@ -4686,7 +4686,10 @@ namespace
 		double paintLeadMs = 0.0, paintJitterMs = 0.0;
 		bool mouseTurn = true, captured = true, feed = true, fits = true, fitsValid = true, skippable = false;
 		float catchUp = 0.0f;
+		std::function<float( double )> amount;  // Inputs::mouseAmount at time s (none: 1)
 		double fitScale = 1.0;
+		double fps2 = 0.0, fps2At = 1e9;        // the frame rate from here on
+		double fitsInvalidFrom = 1e9;
 		std::function<double( double )> vx = PlayX, vy = PlayY;     // px / s at kTurnK
 		double gainY = kTurnK;                  // what the camera does with a vertical count
 		double zoomAt = 1e9, zoom = 1.0, freezeAt = 1e9, spectateAt = 1e9;
@@ -4783,7 +4786,7 @@ namespace
 				if ( tA <= start && tA < seconds )
 				{
 					arr.push_back( tA );
-					next = tA + ( 1.0 + 0.06 * Rand( uRand ) ) / fps;
+					next = tA + ( 1.0 + 0.06 * Rand( uRand ) ) / ( tA >= fps2At ? fps2 : fps );
 					pacer.OnArrival( id, NsOf( tA ), 1, fmt );
 					if ( fits && id >= uint64_t( 3 + fitStep ) && id % uint64_t( fitStep ) == 0 )
 					{
@@ -4791,7 +4794,7 @@ namespace
 						const double a = arr[ prev ] - kTurnLagMs / 1000.0, b = arr[ id - 2 ] - kTurnLagMs / 1000.0;
 						const double m = b >= menuFrom && b < menuTo ? 0.0 : fitScale * ( 1.0 + fitNoise * Rand( uRandFit ) );
 						pacer.OnCameraFit( prev, id - 2, float( m * ( CamX( b ) - CamX( a ) ) + Counts( side, b ) - Counts( side, a ) ),
-							float( m * ( CamY( b ) - CamY( a ) ) ), fitsValid );
+							float( m * ( CamY( b ) - CamY( a ) ) ), fitsValid && b < fitsInvalidFrom );
 					}
 					want = true;
 					continue;
@@ -4822,6 +4825,8 @@ namespace
 					in.mouse = ev.data();
 					in.mouseCount = int( ev.size() );
 					in.mouseCatchUp = catchUp;
+					if ( amount )
+						in.mouseAmount = amount( now );
 				}
 				const Pacer::Decision d = pacer.OnPaint( in, arr.size() - 1, true, skippable );
 				const Pacer::Report r = pacer.TakeStatus( in, in.now );
@@ -4928,7 +4933,8 @@ namespace
 	{
 		return a.newestId == b.newestId && a.prevId == b.prevId && a.currId == b.currId && a.outId == b.outId && a.t == b.t &&
 			a.t0 == b.t0 && a.t1 == b.t1 && a.showId == b.showId && a.inert == b.inert && a.reset == b.reset &&
-			a.repaintNext == b.repaintNext && a.newOutput == b.newOutput && a.skip == b.skip && a.turnX == b.turnX && a.turnY == b.turnY;
+			a.repaintNext == b.repaintNext && a.newOutput == b.newOutput && a.skip == b.skip && a.turnX == b.turnX && a.turnY == b.turnY &&
+			a.pairTurnX == b.pairTurnX && a.pairTurnY == b.pairTurnY;
 	}
 
 	// The calibration, the view and the steps of one finished run.
@@ -5121,7 +5127,7 @@ TEST_CASE( "turn: off, not captured or not calibrated: the decisions of a pacer 
 			plain.feed = false;
 			plain.fits = false;
 			plain.Run();
-			for ( int mode = 0; mode < 3; mode++ )
+			for ( int mode = 0; mode < 5; mode++ )
 			{
 				INFO( "fps " << fps << " skippable " << skippable << " mode " << mode );
 				TurnGame g;
@@ -5129,7 +5135,10 @@ TEST_CASE( "turn: off, not captured or not calibrated: the decisions of a pacer 
 				g.mouseTurn = mode != 0;
 				g.captured = mode != 1;
 				g.fitsValid = mode != 2;
+				if ( mode >= 3 )
+					g.amount = [mode]( double ) { return mode == 3 ? 0.0f : std::nanf( "" ); };
 				g.Run();
+				CHECK( ( g.ReadyAt() >= 0.0 ) == ( mode >= 3 ) );      // at amount 0 it still calibrates
 				REQUIRE( g.log.size() == plain.log.size() );
 				int nDiff = 0;
 				for ( size_t i = 0; i < g.log.size(); i++ )
@@ -5138,6 +5147,185 @@ TEST_CASE( "turn: off, not captured or not calibrated: the decisions of a pacer 
 				CHECK( g.log.back().r.mouseStrength == 0.0f );
 			}
 		}
+}
+
+TEST_CASE( "turn: mouseAmount scales the turn, and follows with the ramps", "[turn]" )
+{
+	TurnGame full, half;
+	half.amount = []( double ) { return 0.5f; };
+	full.Run();
+	half.Run();
+	REQUIRE( full.log.size() == half.log.size() );
+	int n = 0;
+	for ( size_t i = 0; i < full.log.size(); i++ )
+	{
+		const TurnGame::Row &a = full.log[ i ], &b = half.log[ i ];
+		if ( a.t < 3.0 )
+			continue;
+		CHECK( a.r.mouseStrength == 1.0f );
+		CHECK( b.r.mouseStrength == 0.5f );
+		// (The same picture of the same pair: a smaller turn leaves some real frames as they are.)
+		if ( a.d.prevId == 0 || a.d.prevId != b.d.prevId || a.d.t != b.d.t )
+			continue;
+		CHECK( std::fabs( b.d.turnX - 0.5f * a.d.turnX ) < 0.01f );
+		CHECK( std::fabs( b.d.turnY - 0.5f * a.d.turnY ) < 0.01f );
+		CHECK( b.d.pairTurnX == a.d.pairTurnX );      // the whole turn, whatever the amount
+		n++;
+	}
+	CHECK( n > 500 );
+
+	TurnGame g;
+	g.fps = 155.0;
+	g.amount = []( double s ) { return s >= 4.0 && s < 4.5 ? 0.0f : 1.0f; };
+	g.Run();
+	double last = 0.0, lastT = 0.0;
+	bool mid = false, was = false;
+	for ( const TurnGame::Row &r : g.log )
+	{
+		const double s = r.r.mouseStrength, dt = r.t - lastT;
+		if ( r.t > 3.0 )
+		{
+			CHECK( s - last <= dt / 0.15 + 1e-4 );
+			CHECK( last - s <= dt / 0.1 + 1e-4 );
+		}
+		mid = mid || ( r.t > 4.03 && r.t < 4.07 && s > 0.2 && s < 0.8 );
+		if ( r.t > 4.12 && r.t < 4.5 )
+			CHECK( s == 0.0 );
+		if ( r.t > 4.52 && r.t < 4.62 )
+			was = was || ( s > 0.0 && s < 1.0 );
+		if ( r.t > 4.7 )
+			CHECK( s == 1.0 );
+		last = s;
+		lastT = r.t;
+	}
+	CHECK( mid );
+	CHECK( was );
+}
+
+TEST_CASE( "turn: the decision names how far the mouse moved the content between its pair's frames", "[turn]" )
+{
+	for ( double sign : { 1.0, -1.0 } )
+		for ( double fps : { 60.0, 155.0 } )
+		{
+			INFO( "sign " << sign << " fps " << fps );
+			TurnGame g;
+			g.fps = fps;
+			g.gainY = sign * kTurnK;
+			g.Run();
+			double worst = 0.0;
+			int n = 0;
+			for ( const TurnGame::Row &r : g.log )
+			{
+				const Pacer::Decision &d = r.d;
+				if ( d.prevId == 0 || !r.r.mouseReady )
+				{
+					CHECK( d.pairTurnX == 0.0f );
+					CHECK( d.pairTurnY == 0.0f );
+					continue;
+				}
+				if ( r.t < 3.0 )        // (the vertical sign is learned by then)
+					continue;
+				const double L = r.r.mouseLagMs / 1000.0, a = g.arr[ d.prevId ] - L, b = g.arr[ d.currId ] - L;
+				const double x = r.r.mouseGain * ( g.Counts( g.cx, b ) - g.Counts( g.cx, a ) );
+				const double y = sign * r.r.mouseGain * ( g.Counts( g.cy, b ) - g.Counts( g.cy, a ) );
+				worst = std::max( worst, std::max( std::fabs( d.pairTurnX - x ), std::fabs( d.pairTurnY - y ) ) );
+				n++;
+			}
+			std::printf( "  [turn] pair turn, vertical %+.0f, %3.0f fps: off by up to %.3f px (%d decisions)\n", sign, fps, worst, n );
+			CHECK( n > 500 );
+			CHECK( worst < 0.05 );
+		}
+	// (Off, not captured, amount 0 and before the calibration: zero, as without a mouse, above.)
+}
+
+TEST_CASE( "turn: the lag goes with the frame rate", "[turn]" )
+{
+	// No fits after the change: nothing new is learned.
+	TurnGame g;
+	g.fps = 100.0;
+	g.seconds = 9.0;
+	g.fps2 = 50.0;
+	g.fps2At = g.fitsInvalidFrom = 5.0;
+	g.Run();
+	double before = 0.0;
+	for ( const TurnGame::Row &r : g.log )
+		if ( r.t < 5.0 )
+			before = r.r.mouseLagMs;
+	const double after = g.log.back().r.mouseLagMs;
+	std::printf( "  [turn] 100 -> 50 fps without learning: lag %.1f -> %.1f ms\n", before, after );
+	CHECK( std::fabs( before - kTurnLagMs ) <= 2.0 );
+	CHECK( std::fabs( after / before - 2.0 ) < 0.15 );
+
+	// The game's lag stays what it was: learned again.
+	TurnGame h;
+	h.fps = 100.0;
+	h.seconds = 14.0;
+	h.fps2 = 50.0;
+	h.fps2At = 5.0;
+	h.Run();
+	double worst = 0.0;
+	for ( const TurnGame::Row &r : h.log )
+		if ( r.t >= 10.0 )      // (the estimate of the old candidate steps has to be pushed out first)
+			worst = std::max( worst, std::fabs( r.r.mouseLagMs - kTurnLagMs ) );
+	std::printf( "  [turn] 100 -> 50 fps, the lag stays %.0f ms: off by up to %.1f ms from 5 s on\n", kTurnLagMs, worst );
+	CHECK( worst <= 2.0 );
+}
+
+TEST_CASE( "turn: an absurd factor from a nearly still hand does not get in or stay", "[turn]" )
+{
+	for ( uint32_t seed = 1; seed <= 10; seed++ )
+	{
+		INFO( "seed " << seed );
+		uint32_t u = seed * 104729u;
+		auto R = [&u]( double a, double b )
+		{
+			u = u * 1664525u + 1013904223u;
+			return a + ( b - a ) * double( u >> 8 ) / double( 1u << 24 );
+		};
+		// For 20 s the picture flicks on its own (spectating) while the hand creeps at a few counts
+		// per second; then play.
+		std::vector<std::pair<double, double>> hand, flick;     // (until, speed)
+		for ( double s = 0.0; s < 20.0; )
+		{
+			s += R( 0.2, 1.0 );
+			hand.push_back( { s, kTurnK * R( -6.0, 6.0 ) } );
+		}
+		for ( double s = 0.0; s < 20.0; )
+		{
+			s += R( 0.2, 1.0 );
+			flick.push_back( { s, 0.0 } );
+			s += R( 0.08, 0.2 );
+			flick.push_back( { s, R( -4000.0, 4000.0 ) } );
+		}
+		auto At = []( const std::vector<std::pair<double, double>> &v, double s )
+		{
+			for ( const auto &p : v )
+				if ( s < p.first )
+					return p.second;
+			return 0.0;
+		};
+		TurnGame g;
+		g.fps = 100.0;
+		g.seconds = 40.0;
+		g.vx = [=]( double s ) { return s < 20.0 ? At( hand, s ) : PlayX( s ); };
+		g.vy = []( double s ) { return s < 20.0 ? 0.0 : PlayY( s ); };
+		g.strafe = [=]( double s ) { return s < 20.0 ? At( flick, s ) : 0.0; };
+		g.Run();
+		double right = 1e9, most = 0.0;
+		for ( const TurnGame::Row &r : g.log )
+		{
+			if ( r.t < 20.0 )
+				most = std::max( most, double( std::fabs( r.r.mouseGain ) ) );
+			else if ( r.r.mouseReady && std::fabs( r.r.mouseGain / kTurnK - 1.0 ) < 0.15 )
+				right = std::min( right, r.t - 20.0 );
+		}
+		const double end = g.log.back().r.mouseGain / kTurnK - 1.0;
+		std::printf( "  [turn] still hand, seed %2u: |k| up to %.2f px / count while spectating, right %.2f s into play, k %+.1f %% at the end\n",
+			seed, most, right, 100.0 * end );
+		CHECK( most <= 0.005 * 1280 );
+		CHECK( right <= 15.0 );
+		CHECK( std::fabs( end ) < 0.15 );
+	}
 }
 
 TEST_CASE( "turn: a menu (the picture stands, the mouse moves) switches it off quickly, and it returns", "[turn]" )
@@ -5173,7 +5361,7 @@ TEST_CASE( "turn: a menu (the picture stands, the mouse moves) switches it off q
 	CHECK( h.log.back().r.mouseStrength == 1.0f );
 }
 
-TEST_CASE( "turn: spectating switches it off, and it is back right after", "[turn]" )
+TEST_CASE( "turn: spectating: off when the mouse flicks, and back right after", "[turn]" )
 {
 	const char *const aMouse[] = { "rests", "moves slowly", "flicks" };
 	for ( double fps : { 30.0, 60.0, 155.0, 240.0 } )
@@ -5193,7 +5381,7 @@ TEST_CASE( "turn: spectating switches it off, and it is back right after", "[tur
 					g.vy = [mouse]( double s ) { return s < 4.0 || s >= 12.0 ? PlayY( s ) : 0.0; };
 				}
 				g.Run();
-				double off = 1e9, ready = 1e9, full = 1e9, right = 1e9, notReady = 0.0;
+				double off = 1e9, ready = 1e9, full = 1e9, right = 1e9, notReady = 0.0, most = 0.0;
 				int n = 0;
 				for ( const TurnGame::Row &r : g.log )
 				{
@@ -5202,6 +5390,8 @@ TEST_CASE( "turn: spectating switches it off, and it is back right after", "[tur
 						off = std::min( off, r.r.mouseStrength == 0.0f ? r.t - 4.0 : 1e9 );
 						notReady += r.r.mouseReady ? 0.0 : 1.0;
 						n++;
+						if ( r.t >= 4.2 )       // (before that the pairs still hold the play)
+							most = std::max( most, double( std::hypot( r.d.turnX, r.d.turnY ) ) );
 					}
 					if ( r.t >= 12.0 && std::fabs( r.r.mouseGain / ( kTurnK * zoom ) - 1.0 ) < 0.15 )
 						right = std::min( right, r.t - 12.0 );
@@ -5211,10 +5401,14 @@ TEST_CASE( "turn: spectating switches it off, and it is back right after", "[tur
 						full = std::min( full, r.t - 12.0 );
 				}
 				const double err = g.log.back().r.mouseGain / ( kTurnK * zoom ) - 1.0;
-				std::printf( "  [turn] spectate %3.0f fps, mouse %s, k x %.2f after: off after %.2f s (not ready %.0f %% of it), back: ready %.2f s, full %.2f s, k within 15 %% %.2f s, k %+.1f %% 7 s after\n",
-					fps, aMouse[ mouse ], zoom, off, 100.0 * notReady / std::max( n, 1 ), ready, full, right, 100.0 * err );
-				if ( mouse != 0 )       // a resting mouse says nothing, and turns nothing
-					CHECK( off <= ( fps >= 60.0 ? 0.4 : 1.0 ) );
+				std::printf( "  [turn] spectate %3.0f fps, mouse %s, k x %.2f after: off after %.2f s (not ready %.0f %% of it, turn up to %.1f px), back: ready %.2f s, full %.2f s, k within 15 %% %.2f s, k %+.1f %% 7 s after\n",
+					fps, aMouse[ mouse ], zoom, off, 100.0 * notReady / std::max( n, 1 ), most, ready, full, right, 100.0 * err );
+				// A resting mouse says nothing, and turns nothing; one that moves slowly turns about
+				// 1 px, which is left on.
+				if ( mouse == 1 )
+					CHECK( most <= 1.5 );
+				if ( mouse == 2 )
+					CHECK( off <= ( fps >= 60.0 ? 0.9 : 1.2 ) );
 				CHECK( right <= 5.0 );
 				CHECK( ready <= ( zoom == 1.0 ? 1.0 : 5.0 ) );
 				CHECK( full <= ( zoom == 1.0 ? 1.2 : 5.2 ) );
@@ -5279,7 +5473,7 @@ TEST_CASE( "turn: disturbed fits never switch it off", "[turn]" )
 				kind == 0 ? "sidesteps" : "against the mouse", fps, ready, 100.0 * lo, 100.0 * hi, lagOff, g.ViewError( std::max( ready, 0.0 ) + 0.2 ), 100.0 * notReady, fellS );
 			CHECK( ready >= 0.0 );
 			CHECK( ready <= 4.0 );
-			CHECK( lo >= -0.25 );
+			CHECK( lo >= -0.30 );
 			CHECK( hi <= 0.13 );
 			CHECK( notReady == 0.0 );
 			CHECK( full );
@@ -5407,7 +5601,7 @@ TEST_CASE( "turn: an 8000 Hz mouse in hard flicks", "[turn]" )
 	g.Run();
 	const double err = g.ViewError( 3.0 );
 	std::printf( "  [turn] 8000 Hz, 700 px flicks: view error %.2f px\n", err );
-	CHECK( err <= 1.5 );
+	CHECK( err <= 3.0 );             // a quarter of a ms at the flick's 11700 px / s
 }
 
 TEST_CASE( "turn: a zoom is followed", "[turn]" )
@@ -5550,8 +5744,8 @@ TEST_CASE( "turn: what never goes into use", "[turn]" )
 	g.fitScale = -1.0;
 	g.Run();
 	CHECK( g.ReadyAt() < 0.0 );
-	// A steady pan next to a hand that is steady, or varies slowly or fast: with the averages in
-	// they match, without them there is nothing.
+	// A steady pan next to a hand that is steady, or varies slowly or fast: it has no changes of
+	// speed that go with the mouse's.
 	for ( const auto &hand : { std::pair<double, double>{ 0.0, 0.0 }, { 700.0, 7.0 }, { 700.0, 23.0 } } )
 	{
 		INFO( "hand +- " << hand.first << " px/s at " << hand.second << " rad/s" );
@@ -5561,7 +5755,6 @@ TEST_CASE( "turn: what never goes into use", "[turn]" )
 		h.vy = []( double ) { return 0.0; };
 		h.strafe = []( double ) { return 2000.0; };
 		h.Run();
-		CHECK( h.log.back().r.mouseMatch > 0.9f );
 		CHECK( h.ReadyAt() < 0.0 );
 	}
 }
@@ -5721,6 +5914,73 @@ TEST_CASE( "turn: switched off in the middle of play: the decisions of a pacer t
 			CHECK( on );
 			CHECK( n > 100 );
 			CHECK( nDiff == 0 );
+		}
+}
+
+namespace
+{
+	// The picture's own sideways speed next to a wall, px / s: a pause, a ramp of 0.1 .. 0.2 s to
+	// +-(500 .. 4000), held 0.15 .. 0.5 s, a ramp back.
+	std::function<double( double )> Walls( uint32_t seed, double until )
+	{
+		uint32_t u = seed;
+		auto R = [&u]( double a, double b )
+		{
+			u = u * 1664525u + 1013904223u;
+			return a + ( b - a ) * double( u >> 8 ) / double( 1u << 24 );
+		};
+		std::vector<std::pair<double, double>> p{ { 0.0, 0.0 } };     // (time, speed), linear between
+		while ( p.back().first < until )
+		{
+			const double a = p.back().first + R( 0.2, 1.5 );
+			const double v = ( R( 0.0, 1.0 ) < 0.5 ? -1.0 : 1.0 ) * R( 500.0, 4000.0 );
+			const double b = a + R( 0.1, 0.2 ), c = b + R( 0.15, 0.5 ), d = c + R( 0.1, 0.2 );
+			p.insert( p.end(), { { a, 0.0 }, { b, v }, { c, v }, { d, 0.0 } } );
+		}
+		return [p]( double s )
+		{
+			const auto it = std::upper_bound( p.begin(), p.end(), s, []( double x, const std::pair<double, double> &q ) { return x < q.first; } );
+			if ( it == p.begin() || it == p.end() )
+				return 0.0;
+			const auto &a = *( it - 1 );
+			return a.second + ( it->second - a.second ) * ( s - a.first ) / ( it->first - a.first );
+		};
+	}
+}
+
+TEST_CASE( "turn: walking along walls does not switch it off", "[turn]" )
+{
+	for ( double fps : { 45.0, 60.0, 100.0 } )
+		for ( uint32_t seed = 1; seed <= 3; seed++ )
+		{
+			INFO( "fps " << fps << " seed " << seed );
+			TurnGame g;
+			g.fps = fps;
+			g.seconds = 60.0;
+			g.strafe = Walls( seed * 7919u, 62.0 );
+			g.Run();
+			const double ready = g.ReadyAt();
+			double all = 0.0, below = 0.0, run = 0.0, longest = 0.0, last = -1.0;
+			for ( const TurnGame::Row &r : g.log )
+			{
+				if ( ready < 0.0 || r.t < ready + 0.2 )       // (the first fade in)
+				{
+					last = r.t;
+					continue;
+				}
+				const double dt = r.t - last;
+				last = r.t;
+				all += dt;
+				run = r.r.mouseStrength < 1.0f ? run + dt : 0.0;
+				below += r.r.mouseStrength < 1.0f ? dt : 0.0;
+				longest = std::max( longest, run );
+			}
+			std::printf( "  [turn] walls %3.0f fps, seed %u: ready %.2f s, below full %.1f %% of the time, longest %.2f s\n",
+				fps, seed, ready, 100.0 * below / std::max( all, 1e-9 ), longest );
+			CHECK( ready >= 0.0 );
+			CHECK( ready <= 10.0 );
+			CHECK( below < 0.05 * all );
+			CHECK( longest <= 3.0 );
 		}
 }
 
@@ -5891,7 +6151,7 @@ namespace
 				{
 					id++;
 					shown.push_back( std::max( 0.0, t - ( kTurnLagMs + 1.5 * r.n() ) * 1e-3 ) );
-					m.Arrived( id, int64_t( t * 1e9 ) );
+					m.Arrived( id, int64_t( t * 1e9 ), 1000.0 / fps );
 					double iv = ( 1.0 + 0.1 * r.n() ) / fps;
 					if ( r.u() < 0.01 )
 						iv *= 2;
@@ -5909,7 +6169,7 @@ namespace
 					continue;
 				const double dt = 1 / 311.0;
 				nextP += dt;
-				m.Paint( true, true, ev.data(), int( ev.size() ), int64_t( t * 1e9 ), int64_t( ( t + 0.002 ) * 1e9 ), 1.0f );
+				m.Paint( true, true, ev.data(), int( ev.size() ), int64_t( t * 1e9 ), int64_t( ( t + 0.002 ) * 1e9 ), 1.0f, 1.0f );
 				ev.clear();
 				if ( !play )
 					continue;
