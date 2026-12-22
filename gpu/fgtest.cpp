@@ -1,5 +1,5 @@
 // fgtest: runs framegen::Interpolator on raw RGBA8 frame pairs and/or benchmarks it.
-//   fgtest [--bgra] [--format F] [--split] [--t T1,T2,..] [--bench N [--mult M]] [--set k=v,..] [--then k=v,..] [--stats] [--window N] [--turn dx,dy]
+//   fgtest [--bgra] [--format F] [--split] [--t T1,T2,..] [--bench N [--mult M]] [--set k=v,..] [--then k=v,..] [--stats] [--window N] [--turn dx,dy] [--record-only]
 //          [--dump DIR] W H prev.rgba curr.rgba out.rgba [prev curr out ...]
 // Files are tightly packed RGBA8, W*H*4 bytes. --t: generated times (default 0.5). With one t and no --split
 // each pair uses record(t); otherwise recordEstimate once + recordSynth per t, each into its own output
@@ -40,6 +40,10 @@
 // --v3weights PREFIX [--v3wmax N] (MotionVersion::V3): after each pair also record Interpolator::recordDebugV3Weights(t[0], N) (output unchanged) and
 // write PREFIX_NNNN.bin: the weight stage's records, 28 float32 each (framegen.h DebugV3Weights: CAp CAc CBp CBc, oA holeA uA oB holeB uB t lenA lenB
 // sigma, w0..w3 s, 0), every stride-th pixel of the raster; prints "V3WEIGHTS <pair> <count> <stride> <W> <H>". N: the most records (default 65536).
+// --record-only: everything is recorded as usual, but nothing is ever submitted: each command buffer is ended and left there (no vkQueueSubmit, no fence
+// wait), downloads and output files (--dump and --v3weights included) and the --stats lines are skipped, and the run ends with "recorded N command buffers,
+// nothing submitted". For VK_LAYER_KHRONOS_validation's record-time checks (descriptor sets, layouts, barriers, push constants) while the GPU must not be
+// used; what the layer only checks at submit (image layouts across command buffers, GPU-assisted checks) is not covered. Not with --bench.
 // All images are kept in VK_IMAGE_LAYOUT_GENERAL, like gamescope.
 #include "framegen.h"
 
@@ -418,7 +422,8 @@ static void destroyImg(Img& i) {
 int main(int argc, char** argv) {
     bool bgra = false;
     int bench = 0, mult = 2;
-    bool split = false, stats = false, marker = false;
+    bool split = false, stats = false, marker = false, recordOnly = false;
+    size_t nRecorded = 0;   // --record-only
     framegen::Turn turn;   // --turn
     bool turnGiven = false;
     uint32_t fitSerial = 0;
@@ -453,6 +458,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--split")) split = true;
         else if (!strcmp(argv[i], "--turn") && i + 1 < argc) { if (sscanf(argv[++i], "%f,%f", &turn.x, &turn.y) != 2) { fprintf(stderr, "--turn dx,dy\n"); return 2; } turnGiven = true; }
         else if (!strcmp(argv[i], "--stats")) stats = true;
+        else if (!strcmp(argv[i], "--record-only")) recordOnly = true;
         else if (!strcmp(argv[i], "--init") && i + 1 < argc) { haveInit = true; if (!parseSettings(argv[++i], initS)) return 2; }   // task 107: the settings init() gets (a host that starts as V1 and switches with setSettings); the --set / --seq states apply on top before the pairs
         else if (!strcmp(argv[i], "--track-files") && i + 1 < argc) {   // task 107: at the first pair that does not continue the stream, these real frames are uploaded and recordTrack'd first (a host that was paused: only recordTrack runs)
             std::string all = argv[++i];
@@ -496,9 +502,10 @@ int main(int argc, char** argv) {
         else pos.push_back(argv[i]);
     }
     if (pos.size() < 5 || (pos.size() - 2) % 3) {
-        fprintf(stderr, "usage: fgtest [--bgra] [--format F] [--split] [--t ..] [--set ..] [--then ..] [--stats] [--window N] [--dump DIR] [--bench N] W H prev.rgba curr.rgba out.rgba [...]\n");
+        fprintf(stderr, "usage: fgtest [--bgra] [--format F] [--split] [--t ..] [--set ..] [--then ..] [--stats] [--window N] [--dump DIR] [--bench N] [--record-only] W H prev.rgba curr.rgba out.rgba [...]\n");
         return 2;
     }
+    if (recordOnly && bench > 0) { fprintf(stderr, "--record-only and --bench cannot be combined\n"); return 2; }
     framegen::Settings setB = setA;
     if (thenArg && !parseSettings(thenArg, setB)) return 2;
     if (thenArg) ts.resize(2, ts[0]);   // two outputs per pair
@@ -570,6 +577,7 @@ int main(int argc, char** argv) {
     };
     auto submit = [&] {
         CK(vkEndCommandBuffer(cb));
+        if (recordOnly) { nRecorded++; return; }   // the only submit of this program
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cb;
@@ -810,7 +818,7 @@ int main(int argc, char** argv) {
             vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hb, 0, nullptr, 0, nullptr);
         }
         submit();
-        if (dumpDir) {
+        if (dumpDir && !recordOnly) {
             char path[4096];
             snprintf(path, sizeof path, "%s/pair_%04zu.fgmaps", dumpDir, pairIdx);
             FILE* f = fopen(path, "wb");
@@ -823,7 +831,7 @@ int main(int argc, char** argv) {
             fwrite(dmpMap, 1, dl.size, f);
             fclose(f);
         }
-        if (dump3) {
+        if (dump3 && !recordOnly) {
             char path[4096];
             snprintf(path, sizeof path, "%s/pair_%04zu.v3db", dumpDir, pairIdx);
             FILE* f = fopen(path, "wb");
@@ -854,13 +862,15 @@ int main(int argc, char** argv) {
             submit();
             char path[4096];
             snprintf(path, sizeof path, "%s_%04zu.bin", wPrefix, pairIdx);
-            if (FILE* f = fopen(path, "wb")) { fwrite(wp, 1, wl.size, f); fclose(f); }
-            printf("V3WEIGHTS %zu %u %u %u %u\n", pairIdx, wl.count, wl.stride, W, H);
+            if (!recordOnly) {
+                if (FILE* f = fopen(path, "wb")) { fwrite(wp, 1, wl.size, f); fclose(f); }
+                printf("V3WEIGHTS %zu %u %u %u %u\n", pairIdx, wl.count, wl.stride, W, H);
+            }
             vkUnmapMemory(dev, wm);
             vkDestroyBuffer(dev, wb, nullptr);
             vkFreeMemory(dev, wm, nullptr);
         }
-        if (stats) {
+        if (stats && !recordOnly) {
             for (framegen::CameraFit cf; fg.readCameraFit(cf, fitSerial); fitSerial = cf.serial)
                 printf("TURNFIT %zu %u %d %g %g\n", pairIdx, cf.serial, (int)cf.valid, cf.shiftPx[0], cf.shiftPx[1]);
             printf("STATS %zu %u %u %u %zu\n", pairIdx, dbgMap[0], dbgMap[1], fg.debugSadBlocks(), (size_t)W * H);
@@ -873,6 +883,7 @@ int main(int argc, char** argv) {
             vkCmdCopyImageToBuffer(cb, outs[k].img, VK_IMAGE_LAYOUT_GENERAL, stg, 1, &region);
             if (outs[k].imgC) vkCmdCopyImageToBuffer(cb, outs[k].imgC, VK_IMAGE_LAYOUT_GENERAL, stg, 1, &regionC);
             submit();
+            if (recordOnly) continue;
             swz(map);
             if (gFmt != Fmt::Rgba8) decodeFrame(map, off1, W, H, fileBuf.data());
             std::string path = pos[p + 2] + (tcur.size() > 1 ? "." + std::to_string(k) : "");
@@ -964,6 +975,7 @@ int main(int argc, char** argv) {
     vkDestroyCommandPool(dev, cpool, nullptr);
     vkDestroyDevice(dev, nullptr);
     vkDestroyInstance(inst, nullptr);
-    if (gFmt == Fmt::F16 || gFmt == Fmt::F16Lin) printf("FLOATCHECK nonfinite %zu negative %zu over %zu\n", gFloatBad[0], gFloatBad[1], gFloatBad[2]);
+    if (recordOnly) printf("recorded %zu command buffers, nothing submitted\n", nRecorded);
+    else if (gFmt == Fmt::F16 || gFmt == Fmt::F16Lin) printf("FLOATCHECK nonfinite %zu negative %zu over %zu\n", gFloatBad[0], gFloatBad[1], gFloatBad[2]);
     return 0;
 }
