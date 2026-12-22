@@ -1247,6 +1247,48 @@ static void v4TurnCheck() {
         for (Set& z : sets)
             for (Img* i : {&z.a, &z.b, &z.out}) { vkDestroyImageView(dev, i->view, nullptr); vkDestroyImage(dev, i->img, nullptr); vkFreeMemory(dev, i->mem, nullptr); }
     }
+    // h. a fast sideways turn past a textured sphere: at the sides neither "stands still" nor the linear camera fits, and scenery must not count as held
+    {
+        Scene sh = sc;
+        sh.plain = [&](double t) {
+            std::vector<uint8_t> p((size_t)W * H * 4, 255);
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++) {
+                    const double X = (x + 0.5 - 0.5 * W) / f, Y = (y + 0.5 - 0.5 * H) / f;
+                    const double az = std::atan2(X, 1.0) + t * 45.0 / f, el = std::atan2(Y, std::hypot(X, 1.0));
+                    const float light = 0.6f + 0.4f * (hash2((int)std::floor(96 * az), (int)std::floor(96 * el), 304) & 255u) / 255.0f;
+                    for (int c = 0; c < 3; c++)
+                        p[((size_t)y * W + x) * 4 + c] = (uint8_t)((38 + hash2((int)std::floor(24 * az), (int)std::floor(24 * el), 301 + c) % 180) * light);
+                }
+            return p;
+        };
+        Scene shn = sh;   // without UI
+        std::fill(shn.ui.begin(), shn.ui.end(), 0);
+        Settings view = on;
+        view.debugView = DebugView::Held;
+        double all = 0, hud = 0, wpn = 0;
+        for (const Scene* s : {(const Scene*)&shn, (const Scene*)&sh}) {
+            TurnRun a{Turn{0.0f, 0.0f}}, b = a;
+            const Result pa = runSequence(*s, on, true, nullptr, nullptr, false, &a), pb = runSequence(*s, view, true, nullptr, nullptr, false, &b);
+            auto held = [&](int x0, int y0, int x1, int y1) {   // mean held share: the view draws red over the picture by 0.5 (1 - w)
+                double sum = 0;
+                size_t n = 0;
+                for (int y = y0; y < y1; y++)
+                    for (int x = x0; x < x1; x++) {
+                        const size_t i = ((size_t)y * W + x) * 4 + 1;
+                        if (pa.out[0][i] < 60) continue;
+                        sum += std::clamp(2.0 * (1.0 - (double)pb.out[0][i] / pa.out[0][i]), 0.0, 1.0);
+                        n++;
+                    }
+                return sum / (double)std::max<size_t>(n, 1);
+            };
+            if (s == &shn) all = held(0, 0, W, H);
+            else { hud = held(sc.hx0 + 8, sc.hy0 + 8, sc.hx1 - 8, sc.hy1 - 8); wpn = held(wx + 8, wy + 8, W - 8, H - 8); }
+        }
+        printf(" fast turn (45 px per frame): held share %.3f of the picture without UI, %.3f of the HUD box, %.3f of the weapon block\n", all, hud, wpn);
+        expect(all <= 0.02, "turn: fast turn, scenery does not count as held (mean held share <= 0.02)");
+        expect(hud >= 0.95 && wpn >= 0.95, "turn: fast turn, the HUD box and the weapon block are held (share >= 0.95)");
+    }
     kPanX = oldPanX; kPanY = oldPanY;
 }
 #endif

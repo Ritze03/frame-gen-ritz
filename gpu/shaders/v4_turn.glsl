@@ -1,7 +1,8 @@
 // MotionVersion::V4, the mouse turn (Settings::mouseTurn): the maths without buffers, shared by v4_hold, v4_turnfit, v4_turn and (compiled as C++) v4check, and
 // the word offsets of the turn's region of V4's state buffer (framegen.cpp v4Layout: `turn`; pushed as an offset, v4_common.glsl does not know it).
 const float TN_EDGE = 0.06, TN_RAMP = 0.10, TN_DISC = 0.04;   // shares of the width: longest shift at the side edges, ramp of the weight, disc at the centre
-const float TN_E = 5.0;   // screen-fixed evidence (of 8) from which a flow px counts as held
+const float TN_E = 5.0;   // screen-fixed evidence (of 8) from which a flow px counts as held, if it is also one ...
+#define TN_STILL 0.25   // ... whose own motion is shorter than this share of the camera's (a macro: an unused constant would change v4_sure's SPIR-V)
 // words from the region: 0..3 the fit (valid, shift x, y in full-res px, share that agrees), 4 the centre amplitude, then per cell the hold, the closed
 // hold and the weight, then the "sure UI" bytes (TN_SURE_ROW words per row, 512 rows: the middle of the mask rectangle, tnSureAt)
 const int TN_AMP = 4, TN_HOLD = 16, TN_CLOSED = 6416, TN_W = 12816, TN_SURE = 19216, TN_SURE_ROW = 128;
