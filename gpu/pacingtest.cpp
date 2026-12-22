@@ -5053,14 +5053,18 @@ TEST_CASE( "turn: at rest the real frame is shown, then the ticks are skipped", 
 	CHECK( nReal > 90 );
 	CHECK( nSkip > nPaint / 3 );
 	// A UI repaint after a skipped tick is painted.
-	REQUIRE( g.log.back().d.skip );
 	Pacer::Inputs ui;
-	ui.now = TurnGame::NsOf( g.log.back().t );
-	ui.presentNs = ui.now;
 	ui.refreshHz = g.refreshHz;
 	ui.costGuard = false;
 	ui.mouseTurn = true;
 	ui.pointerCaptured = true;
+	Pacer::Decision d;
+	for ( int i = 1; i <= 2; i++ )      // the last frame, then a held one
+	{
+		ui.now = ui.presentNs = TurnGame::NsOf( g.log.back().t + i / g.refreshHz );
+		d = g.pacer.OnPaint( ui, g.arr.size() - 1, true, true );
+	}
+	REQUIRE( d.skip );
 	CHECK_FALSE( g.pacer.OnPaint( ui, g.arr.size() - 1, false, false ).skip );
 
 	// The mouse moves again between two frames: the ticks right after turn the newest frame.
