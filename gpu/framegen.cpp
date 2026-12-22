@@ -2222,7 +2222,7 @@ bool Interpolator::Impl::motionSized(MotionGroup& g) {
             g.bufs.resize(v4 ? (size_t)V4B_COUNT : (size_t)V3B_COUNT);
             if (allocBuf(g.bufs[V3B_PYR], V.pyrBytes(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT) && allocBuf(g.bufs[V3B_AUX], V.auxBytes(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT) &&
                 allocBuf(g.bufs[V3B_FLOW], V.flowBytes(1), VK_BUFFER_USAGE_TRANSFER_SRC_BIT) &&
-                (!v4 || allocBuf(g.bufs[V4B_STATE], v4Layout(W, H, set.flowScale).words * 4))) {
+                (!v4 || allocBuf(g.bufs[V4B_STATE], v4Layout(W, H, set.flowScale).words * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT))) {   // (SRC: xfitRecord)
                 g.v3Fresh = true;
                 g.v3Ns = 1;
             } else {
