@@ -5212,12 +5212,8 @@ TEST_CASE( "turn: spectating switches it off, and it is back right after", "[tur
 				const double err = g.log.back().r.mouseGain / ( kTurnK * zoom ) - 1.0;
 				std::printf( "  [turn] spectate %3.0f fps, mouse %s, k x %.2f after: off after %.2f s (not ready %.0f %% of it), back: ready %.2f s, full %.2f s, k within 15 %% %.2f s, k %+.1f %% 7 s after\n",
 					fps, aMouse[ mouse ], zoom, off, 100.0 * notReady / std::max( n, 1 ), ready, full, right, 100.0 * err );
-				// (A resting mouse says nothing, and turns nothing. The miss rule makes it 0.3 s at
-				// 60 fps and up; a slow mouse at 30 fps takes 1.5 s, which the spec leaves open.)
-				if ( mouse == 2 )
-					CHECK( off <= 1.0 );
-				if ( mouse != 0 && fps >= 60.0 )
-					CHECK( off <= 0.4 );
+				if ( mouse != 0 )       // a resting mouse says nothing, and turns nothing
+					CHECK( off <= ( fps >= 60.0 ? 0.4 : 1.0 ) );
 				CHECK( right <= 5.0 );
 				CHECK( ready <= ( zoom == 1.0 ? 1.0 : 5.0 ) );
 				CHECK( full <= ( zoom == 1.0 ? 1.2 : 5.2 ) );
@@ -5552,16 +5548,20 @@ TEST_CASE( "turn: what never goes into use", "[turn]" )
 	g.fitScale = -1.0;
 	g.Run();
 	CHECK( g.ReadyAt() < 0.0 );
-	// A steady pan next to a nearly steady hand: with the averages in they match, without them
-	// there is nothing.
-	TurnGame h;
-	h.fitScale = 0.0;
-	h.vx = []( double s ) { return 2500.0 + 700.0 * std::sin( 23.0 * s ); };
-	h.vy = []( double ) { return 0.0; };
-	h.strafe = []( double ) { return 2000.0; };
-	h.Run();
-	CHECK( h.log.back().r.mouseMatch > 0.9f );
-	CHECK( h.ReadyAt() < 0.0 );
+	// A steady pan next to a hand that is steady, or varies slowly or fast: with the averages in
+	// they match, without them there is nothing.
+	for ( const auto &hand : { std::pair<double, double>{ 0.0, 0.0 }, { 700.0, 7.0 }, { 700.0, 23.0 } } )
+	{
+		INFO( "hand +- " << hand.first << " px/s at " << hand.second << " rad/s" );
+		TurnGame h;
+		h.fitScale = 0.0;
+		h.vx = [hand]( double s ) { return 2500.0 + hand.first * std::sin( hand.second * s ); };
+		h.vy = []( double ) { return 0.0; };
+		h.strafe = []( double ) { return 2000.0; };
+		h.Run();
+		CHECK( h.log.back().r.mouseMatch > 0.9f );
+		CHECK( h.ReadyAt() < 0.0 );
+	}
 }
 
 namespace

@@ -430,6 +430,9 @@ namespace framegen::pacing
 	// spectated pan next to a steady hand, would otherwise take its place.
 	constexpr double  kMouseAgainInfo = 2.5;
 	constexpr double  kMouseAgain     = 0.85;
+	// The centred match says something only if the picture's motion varies: at least this share of
+	// its energy is left without its average (blocks differ in length, so a steady pan "varies" too).
+	constexpr double  kMouseVaries    = 0.10;
 	constexpr double  kMouseInverted  = 0.3;    // the vertical axis is inverted below -this x its own energy,
 	constexpr double  kMouseInvertMin = 0.5;    // once that energy is this much
 	// Does the picture follow the mouse, judged per block with what is in use (p = k x counts). A
@@ -1177,7 +1180,7 @@ namespace framegen::pacing
 			const int c = e.nLag;
 			const double vx = e.sxx[ c ] - e.sx[ c ] * e.sx[ c ] / e.sw, vs = e.syy - e.sy * e.sy / e.sw;
 			const double cov = e.sxy[ c ] - e.sx[ c ] * e.sy / e.sw;
-			return vx > 0.0 && vs > 0.0 && ( cov > 0.0 ) == ( e.k > 0.0 ) ? cov * cov / ( vx * vs ) : 0.0;
+			return vx > 0.0 && vs > kMouseVaries * e.syy && ( cov > 0.0 ) == ( e.k > 0.0 ) ? cov * cov / ( vx * vs ) : 0.0;
 		}
 
 		// One block (start, end] with the measured shift S: judged with what is in use, then learned.
@@ -1224,7 +1227,8 @@ namespace framegen::pacing
 				}
 				else if ( bHit )
 				{
-					m.nMiss = 0;
+					if ( wh >= 1.0 )                // a small hit is often chance
+						m.nMiss = 0;
 					m.flHit = std::min( m.flHit + wh, kMouseHitSum );
 					if ( m.flHit >= kMouseHitSum && !m.bReady )
 					{
