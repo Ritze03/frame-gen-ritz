@@ -55,8 +55,8 @@ enum class MotionVersion : uint32_t {
               // No device requirement beyond Vulkan 1.2 core compute. Settings::v3* apply; searchRadius, searchRadiusTop, pyramidMinSide,
               // subpixel, trustLow / trustHigh, sceneCutSad, smoothBonus, searchPenalty, learned* and v2Mode are ignored. hudBonus applies (below).
     V4 = 4,   // the fourth algorithm (design: gpu/V4.md): V3's frame with a new motion core (texture codes, up to three motions per block with error bars, a tree of
-              // areas, a memory of the last pair, edges decided per flow pixel) and a new picture stage. Cost measured on an RX 7900 XTX (library 45d672f; 1080p, flowScale 2, 2x: 1.00 ms per real pair, Hybrid 1.08) and played for
-              // about 2.5 h without an error; test programs, formats other than Rgba8, motion blur and picture quality are still to be run, and the CrosshairV2 / Smear changes
+              // areas, a memory of the last pair, edges decided per flow pixel) and a new picture stage. Cost measured on an RX 7900 XTX (library 45d672f; 1080p, flowScale 2, 2x: 1.00 ms per real pair, Hybrid 1.08) and used in a
+              // game without an error in its log; test programs, formats other than Rgba8, motion blur and picture quality are still to be run, and the CrosshairV2 / Smear changes
               // after 45d672f have not run on a GPU yet. Every Format
               // that has V3's planes and the V4 build of the synthesis. flowScale 1, 2, 4. It reads v3Blend, v3Smear, v3OcclSoft, v3Unsure, v3SceneCut, hudBonus,
               // v2StaticMask, globalFallback, flowScale, uiProtection and the blur settings; it ignores v3Motion, v3Guard, v3ColourWindow, v3DetailSplit and what
@@ -660,7 +660,7 @@ public:
     //   1. it READS THE INPAINTED CLEAN COPY IN THE COLOUR WARP (~61 % of V1's artifact pixels): a pixel inpainted in prev's copy but real
     //      in curr (a mask that shrinks) is warped as 8-direction streaks. V2 has no inpaint and no clean copy: the estimate and every
     //      colour pass read the host's own frames (and, but for point 4, the generated frame would be bit-identical to Off everywhere but
-    //      the pasted pixels).
+    //      the pasted pixels; MotionVersion::V4 excepted: it leaves the pasted UI out of its estimate).
     //   2. it PASTES curr'S PIXELS ONTO PIXELS THAT CHANGED IN THE PAIR (~37 %): the half-alpha ring and the hard grow. V2 pastes a pixel
     //      only if max channel |curr - prev| <= uiStillThreshold for the pair being synthesised (the pair gate), at full strength.
     //   3. its MASK FLICKERS (879-3378 px flip per frame with a 249 px box, ~20 with 27 px): a pixel that was masked for 8 frames drops
@@ -673,8 +673,9 @@ public:
     //      place. V1 avoids it by warping inpainted copies. V2 REJECTS THE TAP: when a tap lands on a UI pixel of ITS OWN frame (the V2
     //      mask of that frame, bilinear footprint; in 4:2:0 the footprint of the chroma taps) and the other tap does not, both take the other
     //      frame's tap (shaders/ui_reject.glsl, in mismatch() and warpChroma(), also in the blur passes); both on UI or neither: unchanged.
+    //      (MotionVersion::V4's synthesis: both on PASTED pixels, byte 255, takes the pixel's own place.)
     //      The library binds the pair's masks itself; a host does nothing. Outside the work rectangle plus the motion reach, the generated
-    //      frame is still bit-identical to Off (without the fill). Cost: ~0.005 ms per pair at 1280x960 (RX 7900 XTX).
+    //      frame is still bit-identical to Off (without the fill; not under V4, whose estimate leaves the pasted UI out). Cost: ~0.005 ms per pair at 1280x960 (RX 7900 XTX).
     // Per observed frame, per box pixel (full resolution, one state machine, 4 state words per pixel, no per-frame mask history; the
     // 1 px ring around the box keeps only the previous original and the pair-gate flag, so it can be pasted but never detected):
     //   still      = max channel |new - previous original| <= uiStillThreshold            (the V1 test, in the format's 8-bit-equivalent levels)

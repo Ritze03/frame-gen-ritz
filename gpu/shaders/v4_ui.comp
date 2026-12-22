@@ -9,21 +9,17 @@
 // has any; none: it stays. Written: raw level 0 of pyr (Y, Cb, Cr) and the level-0 luma (v2_static and v3_hist read it).
 // Dispatch: 8x8 groups over the cells that can be UI, from the mask rectangle's origin (framegen.cpp recordV4Estimate). Only UI cells are written and
 // only clean cells' values are read, so no pass reads a word that another thread may write.
-#include "common.glsl"      // luma (0), urC (12: curr's mask)
+#define V4   // ui_reject.glsl: uiPasted
+#include "common.glsl"      // luma (0), urC (12: curr's mask), uiPasted
 #include "v3_common.glsl"   // V3PC, pyr (13)
 layout(local_size_x = 8, local_size_y = 8) in;
 
 const int R = 4, T = 8 + 2 * R;       // reach in cells; the group's tile of cells with its margin
 shared vec4 sA[T * T], sC[T * T];     // prev / curr: raw (Y, Cb, Cr) of a clean cell and 1; all 0: outside the flow grid or UI
 
-bool ui(ivec2 q) {   // is one of the pixels fscale q - 1 .. fscale q + fscale pasted in curr's mask (header: ui_v2_mask.comp)?
-    const ivec2 o = ivec2(int(urC[1] & 0xFFFFu), int(urC[1] >> 16)), sz = ivec2(int(urC[2] & 0xFFFFu), int(urC[2] >> 16));
-    const int stride = int(urC[3]);
-    const ivec2 lo = max(q * pc.fscale - 1 - o, ivec2(0)), hi = min(q * pc.fscale + pc.fscale - o, sz - 1);
-    for (int y = lo.y; y <= hi.y; y++)
-        for (int x = lo.x; x <= hi.x; x++)
-            if (((urC[4 + y * stride + (x >> 2)] >> (8 * (x & 3))) & 255u) == 255u) return true;
-    return false;
+bool ui(ivec2 q) {   // is one of the pixels fscale q - 1 .. fscale q + fscale pasted in curr's mask?
+    const ivec2 p = q * pc.fscale;
+    return uiPasted(p - 1, p + pc.fscale);
 }
 
 void main() {

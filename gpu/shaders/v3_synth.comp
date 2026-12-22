@@ -107,11 +107,16 @@ void edgeReject(vec2 pa, vec2 pb, inout vec3 ca, inout vec3 cb_) {
 void v3Pair(V4_INOUT vec2 pa, V4_INOUT vec2 pc_, bool nearT, out vec3 wa, out vec3 wc, out vec3 so, out float em0, out float hit V3L_PAR) {
     hit = 0.0;
 #if defined(V4)
-    // both taps on CrosshairV2's UI (a slow motion; the blur's and the smear's shifted sets): neither is the picture, so the pair is taken at the pixel
-    // itself, which also keeps the static overlay's veto below away from it
+    // both taps on CrosshairV2's pasted UI (a slow motion; the blur's and the smear's shifted sets): neither is the picture, so the pair is taken at the
+    // pixel itself, which also keeps the static overlay's veto below away from it
     bool ha, hc;
     uiRejectHits(V3_UIP(pa), V3_UIP(pc_), ha, hc);
-    if (ha && hc) pa = pc_ = vec2(gl_GlobalInvocationID.xy);
+    const bool uiBoth = ha && hc;
+    if (uiBoth) {   // both on the mask: the pasted pixels decide, so scenery that moves off (64) keeps its motion
+        ha = uiTapPasted(V3_UIP(pa));
+        hc = uiTapPasted(V3_UIP(pc_));
+        if (ha && hc) pa = pc_ = vec2(gl_GlobalInvocationID.xy);
+    }
 #endif
     const vec4 a = V3_TAP(texPrev, texPrevC, pa), c = V3_TAP(texCurr, texCurrC, pc_);
     vec3 ra = a.rgb, rc = c.rgb;
@@ -135,11 +140,13 @@ void v3Pair(V4_INOUT vec2 pa, V4_INOUT vec2 pc_, bool nearT, out vec3 wa, out ve
         so = sReject(pa, pc_, wa, wc, za2, zc2);
         if (so.z > 0.0) so.z *= tapsStatic(pa, pc_, a.rgb, c.rgb);
         if (so.y > 0.0) {   // (not where both taps are on CrosshairV2's UI: its patch and its own tap rule decide there)
-#if !defined(V4)
+#if defined(V4)
+            if (uiBoth) so.y = 0.0;
+#else
             bool ha, hc;
             uiRejectHits(V3_UIP(pa), V3_UIP(pc_), ha, hc);
-#endif
             if (ha && hc) so.y = 0.0;
+#endif
         }
     }
 #if defined(V3L)
@@ -552,7 +559,7 @@ void main() {
 #endif
             // step 6: the smear along the motion where the estimate is unsure (no smear at all with v3Smear = 0)
 #if defined(V4)
-            // only clear failures smear (V3_SMS); the blur along b runs on its own, also with v3Smear = 0
+            // only clear failures smear (V3_SMS); the blur along b runs on its own (with v3Smear = 0 v3_project stores none: b = 0)
             const float sClear = wo.s * smoothstep(V4_SM0, V4_SM1, wo.s);
             const float V3_SMS = pc.smear > 0.0 && sClear > 1.0 / 16.0 ? sClear : 0.0;
             if (sane && (V3_SMS > 0.0 || b != vec2(0.0))) {

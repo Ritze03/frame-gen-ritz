@@ -5,7 +5,8 @@
 // curr at p + 2(1-t)*h; where the background pans, a tap that lands on the static crosshair copies it to "crosshair +- motion*t": a
 // second, full-strength crosshair next to the real one (the "doubled crosshair"). The V2 patch only pastes the real crosshair at its
 // true place, so the copy stayed. A tap that lands on the UI pixels of ITS OWN frame therefore takes the other frame's tap for both
-// (the pixel is then a plain still sample of the background the UI covers there); both taps on UI, or neither, stay as they are.
+// (the pixel is then a plain still sample of the background the UI covers there); both taps on UI, or neither, stay as they are
+// (V4's synthesis excepted: both on PASTED pixels, the pair takes the pixel's own place, v3_synth.comp).
 //
 // The UI pixels are the V2 mask of each frame (framegen.cpp binds the pair's entries to the synth sets, binding 11 = prev's, 12 =
 // curr's; a pair without V2 masks gets a zeroed buffer, whose rectangle is empty: nothing is ever rejected). Header words of a V2 mask
@@ -15,7 +16,7 @@ layout(set = 0, binding = 11, std430) readonly buffer UiRejA { uint urA[]; };
 layout(set = 0, binding = 12, std430) readonly buffer UiRejC { uint urC[]; };
 
 // Is any pixel of lo..hi (inclusive, frame coordinates) in the mask?
-#define FG_UI_HIT(BUF, NAME) \
+#define FG_UI_HIT(BUF, NAME, TEST) \
 bool NAME(ivec2 lo, ivec2 hi) { \
     uint wh = BUF[2]; \
     if (wh == 0u) return false; \
@@ -26,11 +27,16 @@ bool NAME(ivec2 lo, ivec2 hi) { \
     hi = min(hi - o, sz - 1); \
     for (int y = lo.y; y <= hi.y; y++) \
         for (int x = lo.x; x <= hi.x; x++) \
-            if (((BUF[4 + y * stride + (x >> 2)] >> (8 * (x & 3))) & 255u) != 0u) return true; \
+            if (((BUF[4 + y * stride + (x >> 2)] >> (8 * (x & 3))) & 255u) TEST) return true; \
     return false; \
 }
-FG_UI_HIT(urA, uiHitA)
-FG_UI_HIT(urC, uiHitC)
+FG_UI_HIT(urA, uiHitA, != 0u)
+FG_UI_HIT(urC, uiHitC, != 0u)
+#if defined(V4)
+// Byte 255 = confirmed UI and unchanged from prev to curr: it is pasted back, and BOTH frames show the UI there. 64 = confirmed but changed in this pair:
+// scenery taken for UI while the camera stood still and moving off now is such a byte for a few pairs, and keeps its motion.
+FG_UI_HIT(urC, uiPasted, == 255u)
+#endif
 
 // The pixels a sample at p (pixel-centre coordinates, taken like sampleRGB / sampleYUV: rounded to 1/32 px, bilinear) reads with a
 // non-zero weight: the 2x2 pixels around it; in YUV, the 2x2 texels of the half-resolution chroma plane around it, i.e. up to 4x4
@@ -63,6 +69,13 @@ void uiReject(vec2 pa, vec2 pc_, inout vec3 wa, inout vec3 wc) {
     if (!uiRejectHits(pa, pc_, ha, hc)) return;
     if (ha) wa = wc; else wc = wa;
 }
+#if defined(V4)
+bool uiTapPasted(vec2 p) {   // does a sample at p read a pasted pixel (curr's mask)?
+    ivec2 lo, hi;
+    uiFootprint(p, lo, hi);
+    return uiPasted(lo, hi);
+}
+#endif
 #ifdef FG_YUV
 void uiRejectC(vec2 pa, vec2 pc_, inout vec2 ca, inout vec2 cc) {
     bool ha, hc;

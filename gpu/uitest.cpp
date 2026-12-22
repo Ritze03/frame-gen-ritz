@@ -924,7 +924,7 @@ static void v4CrosshairCheck() {
                 }
             Scene sn = sc;
             std::fill(sn.ui.begin(), sn.ui.end(), 0);
-            const auto real = sc.frame(11), f10 = sc.frame(10);
+            const auto real = sc.frame(11);
             Settings st;
             st.uiProtection = UiProtection::CrosshairV2;
             st.uiBoxWidth = st.uiBoxHeight = 13;
@@ -950,7 +950,6 @@ static void v4CrosshairCheck() {
                             for (int k = 0; k < 2; k++) dr = std::max(dr, std::abs((int)res.out[k][i * 4 + c] - (int)real[i * 4 + c]));
                         }
                         if (sc.ui[i]) { m.uiBad += dr > 1; continue; }
-                        if (!memcmp(&f10[i * 4], &real[i * 4], 3)) continue;   // (as ghostCheck)
                         m.art05 += d05 > 24;
                         m.art025 += d025 > 24;
                         m.mean += d05;
@@ -970,6 +969,46 @@ static void v4CrosshairCheck() {
             snprintf(what, sizeof what, "%s: at most 1 artifact px (t = 0.5) and 2 (t = 0.25), mean difference <= 0.5 level", name);
             expect(m.art05 <= 1 && m.art025 <= 2 && m.mean <= 0.5, what);
         }
+    {
+        // The camera stands still (frames 0 .. 10, so the grain in the box counts as UI), then moves 11 px into the last pair: the scenery keeps its mask
+        // byte 64 for a few pairs. It catches a zero-motion cross-fade of such scenery (the synthesis taking both taps on it at the pixel itself).
+        // The limit is a goal, not measured yet.
+        kPanX = 1; kPanY = 0;   // (the background is as wide as a pan of 1 px per frame needs)
+        Scene sc(W, H, 12, 0, 0, 7, 0);
+        ghostBackground(sc, 2);
+        std::fill(sc.ui.begin(), sc.ui.end(), 0);
+        std::fill(sc.uiCol.begin(), sc.uiCol.end(), 0);
+        Settings st;
+        st.uiProtection = UiProtection::CrosshairV2;
+        st.uiBoxWidth = st.uiBoxHeight = 48;
+        Settings off = st;
+        off.uiProtection = UiProtection::Off;
+        const auto move = [](Interpolator&, int f) { if (f == 10) kPanX = 1; };   // (after frame 10's upload)
+        kPanX = 0;
+        const Result ref = runSequence(sc, off, true, nullptr, move);
+        kPanX = 0;
+        const Result r = runSequence(sc, st, true, nullptr, move);
+        const auto real = sc.frame(11);
+        kPanX = 0;
+        const auto f10 = sc.frame(10);
+        double sum = 0;
+        size_t n = 0;
+        for (int y = sc.cy - 24; y < sc.cy + 24; y++)
+            for (int x = sc.cx - 24; x < sc.cx + 24; x++) {
+                const size_t i = (size_t)y * W + x;
+                int d = 0, moved = 0;
+                for (int c = 0; c < 3; c++) {
+                    d = std::max(d, std::abs((int)r.out[0][i * 4 + c] - (int)ref.out[0][i * 4 + c]));
+                    moved = std::max(moved, std::abs((int)real[i * 4 + c] - (int)f10[i * 4 + c]));
+                }
+                if (moved <= st.uiStillThreshold) continue;   // pasted by design
+                sum += d;
+                n++;
+            }
+        const double mean = sum / (double)std::max<size_t>(n, 1);
+        printf(" still, then 11 px: 48x48 box, fine grain: mean difference to Off %.2f over %zu px\n", mean, n);
+        expect(mean <= 2.0, "V4: scenery that was taken for UI and moves off keeps its motion (mean difference to Off <= 2 levels)");
+    }
     kPanX = oldPanX; kPanY = oldPanY;
 }
 #endif
