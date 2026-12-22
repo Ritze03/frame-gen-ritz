@@ -446,6 +446,12 @@ namespace framegen::pacing
 	constexpr double  kMouseHitShare     = 0.35;
 	constexpr double  kMouseAgainstShare = 0.6;
 	constexpr double  kMouseHitSum       = 3.0;
+	// Follows too little (sideways, while ready): the picture moved less than this share of what
+	// the factor in use predicts, over a memory of kMouseFollowMemory units of information, once
+	// there is kMouseFollowInfo of it.
+	constexpr double  kMouseFollowShare  = 0.65;
+	constexpr double  kMouseFollowMemory = 2.0;
+	constexpr double  kMouseFollowInfo   = 1.0;
 	// The quick gate (a menu): consecutive pairs are summed until they should have moved more than
 	// kMouseGatePx x width; less than kMouseGateShare of that measured, twice in a row, shuts it.
 	// (Summed, because one pair of a fast game never moves that far.)
@@ -458,6 +464,7 @@ namespace framegen::pacing
 	constexpr double  kMouseLeadNs    = 1e6;
 	constexpr double  kMouseLeadFall  = 0.01;   // per paint
 	constexpr int64_t kMousePauseNs   = 250 * int64_t( kNsPerMs );   // no paint for this long: start afresh
+	constexpr int64_t kMouseStaleNs   = 500 * int64_t( kNsPerMs );   // no real frame for this long: no turn
 	constexpr int     kMouseArrivals  = 16;     // real frames a late camera fit may name
 	constexpr float   kMouseShowPx    = 0.25f;  // a smaller turn leaves the real frame as it is
 	constexpr float   kMouseSamePx    = 0.05f;  // a smaller change of the turn is the same picture
@@ -1103,10 +1110,17 @@ namespace framegen::pacing
 			bool     bReady = false, bInverted = false, bShut = false;
 			int      nStill = 0, nMiss = 0;
 			double   flHit = 0.0;               // the hit sum, 0 .. kMouseHitSum
+			double   flDid = 0.0, flDue = 0.0;  // follows too little: measured against predicted
 			uint32_t nFits = 0;
 		};
 
-		bool Wanted() const { return m_nFrom != INT64_MAX && m_Cal.bReady && !m_Cal.bShut; }
+		// Not while the game sends no frames (a loading screen, a freeze): the still picture must
+		// not go on sliding with the mouse, nor be painted for ever. (After a cut no arrival is known.)
+		bool Wanted() const
+		{
+			return m_nFrom != INT64_MAX && m_Cal.bReady && !m_Cal.bShut &&
+				!( m_nArr > 0 && m_nPaintAt - m_Arr[ m_nArr - 1 ].t > kMouseStaleNs );
+		}
 
 		const Entry &At( int i ) const { return m_Ring[ ( m_nHead + i ) % kMouseRing ]; }
 
@@ -1209,6 +1223,20 @@ namespace framegen::pacing
 			if ( m.k != 0.0 )
 			{
 				const double px = m.k * nx[ m.nLag ], py = ( m.bInverted ? -m.k : m.k ) * ny[ m.nLag ];
+				// A factor that is too large makes every turn overshoot and swing back. One that
+				// is too small only makes the turn weaker, so there is no rule for that side.
+				if ( m.bReady )
+				{
+					const double s0 = kMouseNoise * flWidth, w = 1.0 / ( s0 * s0 + px * px ), u = w * px * px;
+					const double l = kMouseFollowMemory / ( kMouseFollowMemory + u );
+					m.flDid = l * m.flDid + w * Sx * px;
+					m.flDue = l * m.flDue + u;
+					if ( m.flDue >= kMouseFollowInfo && m.flDid < kMouseFollowShare * m.flDue )
+					{
+						m.bReady = false;      // what is in use stays stored
+						Restart();
+					}
+				}
 				const double P = std::hypot( px, py ), O = std::hypot( Sx - px, Sy - py );
 				const double flFull = kMouseHitPx * flWidth, wh = std::min( P * P / ( flFull * flFull ), 1.0 );
 				const bool bHit = wh > 0.0 && O <= kMouseHitShare * P;
@@ -1303,6 +1331,7 @@ namespace framegen::pacing
 		{
 			m_Cal.est = Estimate();
 			m_Cal.est.nLag = m_Cal.nLag;
+			m_Cal.flDid = m_Cal.flDue = 0.0;
 			m_Cal.nMiss = 0;
 			m_Cal.flHit = 0.0;
 		}
@@ -1482,7 +1511,7 @@ namespace framegen::pacing
 			bool   generating = false;
 			// The mouse turn: calibrated, its strength (0..1), the learned px per count and
 			// lag, how well they explain the picture (r squared), the last output's turn and
-			// the camera fits used since Reset().
+			// the camera fits used since Reset() or the last new stream or format.
 			bool   mouseReady = false;
 			float  mouseStrength = 0.0f;
 			float  mouseGain = 0.0f;
