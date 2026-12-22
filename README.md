@@ -104,7 +104,7 @@ It runs inside V3's frame with a different motion core and picture stage: it mat
 - Select it: `motionVersion = MotionVersion::V4`, or `fgtest --set algo=v4` and `algo=v4,v3Blend=1`. A switch drops the current estimate.
 - Reads `v3Blend`, `v3Smear`, `v3OcclSoft`, `v3Unsure`, `v3SceneCut`, `hudBonus`, `v2StaticMask`, `globalFallback`, `flowScale`, `uiProtection` and the blur settings.
 - Ignores `v3Motion`, `v3Guard`, `v3ColourWindow`, `v3DetailSplit` and what V3 ignores.
-- **Mouse turn** (`Settings::mouseTurn`, off by default): the finished generated frame is turned as a whole by what the mouse did since, so the view follows the hand sooner; HUD and own weapon are meant to stay in place. The pacer learns the mouse's factor by itself; the host passes it the raw mouse motion. V4 and RGB formats only, needs `CrosshairV2`, and works only while pictures are generated. **Experimental: not tried in a game yet.** `gpu/V4.md` section 11, `INTEGRATION.md` "Mouse turn".
+- **Mouse turn** (`Settings::mouseTurn`, off by default): the finished generated frame is turned by what the mouse did since, so the view follows the hand sooner; the scenery turns at one speed, HUD and own weapon stay in place. The pacer learns the mouse's factor by itself; the host passes it the raw mouse motion. V4 and RGB formats only, needs `CrosshairV2`, and works only while pictures are generated. **Experimental:** the first version was played in two games; this one has not run on a GPU yet, and it needs the host to pass each pair's turn to `recordEstimate`. `gpu/V4.md` section 11, `INTEGRATION.md` "Mouse turn".
 
 ## Learned motion estimate (testing)
 

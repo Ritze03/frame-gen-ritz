@@ -1,8 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 // The mouse turn (v4_turn.glsl): the pair's turn prev -> curr at the picture's centre, full-res px, for the host's calibration (readCameraFit). A 16 x 16 grid
-// over the middle half of the picture; each sample that is not held gives its own turn (tnOwn of F01), the fit is the median per axis. pc.lw = the region's
-// offset, pc.t0 = f (focal length, full-res px). One group.
+// over the middle half of the picture; each sample gives its own turn (tnOwn of F01), those in cells that rather stand (v4_hold's hold, from the pairs before) are left
+// out; the fit is the median per axis. pc.lw = the region's offset, pc.lvl = the cells' side (flow px), pc.gw = their number per row, pc.t0 = f (focal length, full-res
+// px). One group.
 #include "common.glsl"
 #include "v3_common.glsl"
 #include "v4_common.glsl"
@@ -20,7 +21,7 @@ void main() {
     const int ff = pc.fdOff + 4 * pc.fw * pc.fh + 2 * (p.y * pc.fw + p.x);   // FF[0]
     const vec2 X = (vec2(p) + 0.5) * float(pc.fscale) - 0.5 * vec2(pc.W, pc.H);
     const vec2 own = tnOwn(X / pc.t0, vec2(fl[ff], fl[ff + 1]) * float(pc.fscale));
-    const bool ok = v4MemFixed(p) < TN_E && all(lessThan(abs(own), vec2(1e6)));   // (false for NaN and infinity)
+    const bool ok = uintBitsToFloat(vb[pc.lw + TN_HOLD + (p.y / pc.lvl) * pc.gw + p.x / pc.lvl]) < 0.5 && all(lessThan(abs(own), vec2(1e6)));   // (false for NaN and infinity)
     sS[id] = ok ? vec4(own, 1.0, 0.0) : vec4(0.0);
     barrier();
     int n = 0;

@@ -1,7 +1,7 @@
 // CPU-only check of the maths every MotionVersion::V4 pass shares (shaders/v4_common.glsl, v4_solve.glsl, v4_fit.glsl; design: V4.md): the level geometry against
 // the host's rule, the buffer regions, the error-ellipse packing, the affine solver (its error bars must not claim more than it knows), the tree query
 // the block search's cost words and sub-pixel fit, the storage of a motion's information, and the geometry of the mouse turn (v4_turn.glsl).
-// No GPU, no frames, a few milliseconds. The headers are compiled as C++ over glm, after v4check_conv.py turned GLSL's parameter qualifiers, literals and
+// No GPU, no frames, about a second. The headers are compiled as C++ over glm, after v4check_conv.py turned GLSL's parameter qualifiers, literals and
 // swizzles into C++.
 #include <glm/glm.hpp>
 #include <glm/gtc/packing.hpp>
@@ -13,7 +13,17 @@
 using namespace glm;
 struct { int fw, fh, n, lvl, mode; float cx, cy; } pc;
 static std::vector<uint> vb;
+#define TN_MARCH   // v4_turn.glsl's map too, over the field below
 #include "v4check_gen.inc"   // shaders/v4_common.glsl + v4_solve.glsl + v4_fit.glsl + v4_turn.glsl as C++ (v4check_conv.py)
+// the turn's field as v4_turn.glsl reads it: bilinear between the cells' centres
+static std::vector<vec2> tnF;
+static int tnGw, tnGh, tnSide;   // cells; a cell's side, px
+vec2 tnField(vec2 p) {
+    const vec2 u = (p + 0.5f) / float(tnSide) - 0.5f, i = floor(u), f = u - i;
+    auto at = [&](int x, int y) { return tnF[clamp(y, 0, tnGh - 1) * tnGw + clamp(x, 0, tnGw - 1)]; };
+    const int x = int(i.x), y = int(i.y);
+    return mix(mix(at(x, y), at(x + 1, y), f.x), mix(at(x, y + 1), at(x + 1, y + 1), f.x), f.y);
+}
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s: ", #c); printf(__VA_ARGS__); printf("\n"); } } while (0)
 static int rhe(double v) { return (int)std::nearbyint(v); }
@@ -188,63 +198,64 @@ int main() {
           }
           CHECK(worstSrc < 0.01, "%dx%d tnSource: %f px", q.x, q.y, worstSrc);
           CHECK(worstMid < 0.1, "%dx%d: the centre does not move by tnCap(d): %f px", q.x, q.y, worstMid);
-          // the whole map over random held maps: the weight as v4_hold iter 2 and v4_turn's bilinear form it (mirrored here), q by tnMap
-          const int fs = 2, fw = q.x / fs, fh = q.y / fs, c = (max(fw, fh) + 79) / 80, gw = (fw + c - 1) / c, gh = (fh + c - 1) / c, cell = c * fs;
-          const float R = TN_RAMP * W / float(cell);
-          const int rr = int(std::ceil(R)) + 1;
-          float minStep = 1e9f;
-          auto centre = [&](int x, int y) { return (vec2(x, y) + 0.5f) * float(cell) - 0.5f * vec2(W, H); };
-          auto weights = [&](const std::vector<float>& hold, float amp) {   // v4_hold iter 2
-              std::vector<float> w(gw * gh);
+          // the whole map (tnMap) over random layouts of standing cells, the field as v4_hold iters 3 and 4 form it (mirrored here) with a gain of 1
+          const int fs = 2, fw = q.x / fs, fh = q.y / fs, c = (max(fw, fh) + 191) / 192, cell = c * fs;
+          const int gw = (fw + c - 1) / c, gh = (fh + c - 1) / c, reach = 24;
+          tnGw = gw; tnGh = gh; tnSide = cell;
+          long n = 0, moved = 0, under = 0, open = 0, slow = 0, outside = 0, still = 0, fold = 0;
+          for (int it = 0; it < 24; it++) {
+              std::vector<char> st(gw * gh, 0);
+              const int parts = it ? 1 + int(un(g) * 6) : 0;   // it = 0: nothing stands
+              for (int k = 0; k < parts; k++) {
+                  const int w = 2 + int(un(g) * un(g) * 40), h = 2 + int(un(g) * un(g) * 30), x0 = int(un(g) * (gw - w)), y0 = int(un(g) * (gh - h));
+                  for (int y = y0; y < y0 + h; y++) for (int x = x0; x < x0 + w; x++) st[y * gw + x] = 1;
+              }
+              std::vector<int> row(gw * gh);   // cells to the nearest standing one of the row
               for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
-                  float v = 1.f;
-                  for (int j = max(y - rr, 0); j <= min(y + rr, gh - 1); j++) for (int i = max(x - rr, 0); i <= min(x + rr, gw - 1); i++)
-                      v = min(v, tnCell(tnHeld(hold[j * gw + i], centre(i, j), W, amp), length(vec2(i - x, j - y)), R));
-                  w[y * gw + x] = clamp(v, 0.f, 1.f);
+                  int r = 0;
+                  while (r <= reach && !(x >= r && st[y * gw + x - r]) && !(x + r < gw && st[y * gw + x + r])) r++;
+                  row[y * gw + x] = r;
               }
-              return w;
-          };
-          {   // held cells inside the disc only, amplitude 1: no weight is taken (no ring of lower weight around the disc)
-              std::vector<float> hold(gw * gh, 0.f);
-              int held = 0;
-              for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++)
-                  if (length(centre(x, y)) <= TN_DISC * W) { hold[y * gw + x] = 1.f; held++; }
-              int less = 0;
-              for (float v : weights(hold, 1.f)) if (v != 1.f) less++;
-              CHECK(held > 0 && less == 0, "%dx%d: %d held in the disc, %d weights below 1", q.x, q.y, held, less);
-          }
-          for (int it = 0; it < 12; it++) {
-              std::vector<float> hold(gw * gh, 0.f);
-              for (int b = 0; b < it; b++) {   // it = 0: nothing held
-                  const int x0 = int(un(g) * gw), y0 = int(un(g) * gh), bw = 1 + int(un(g) * 12), bh = 1 + int(un(g) * 8);
-                  const float v = un(g) < .7f ? 1.f : un(g);
-                  for (int y = y0; y < min(gh, y0 + bh); y++) for (int x = x0; x < min(gw, x0 + bw); x++) hold[y * gw + x] = v;
-              }
-              const float amp = it % 3 == 2 ? 0.f : 1.f, ang = 6.2831853f * un(g);
-              const vec2 d = tnCap((it == 1 ? 1000.f : 2.f * m * un(g) + (it < 4 ? 2.f * m : 0.f)) * vec2(cos(ang), sin(ang)), W, f);
-              const std::vector<float> w = weights(hold, amp);
-              auto at = [&](int x, int y) { return w[clamp(y, 0, gh - 1) * gw + clamp(x, 0, gw - 1)]; };
-              auto map = [&](vec2 p, vec2 turn) {
-                  const vec2 u = (p + 0.5f) / float(cell) - 0.5f, i = floor(u), fr = u - i;
-                  const int x = int(i.x), y = int(i.y);
-                  return tnMap(p, vec2(W, H), turn, f, mix(mix(at(x, y), at(x + 1, y), fr.x), mix(at(x, y + 1), at(x + 1, y + 1), fr.x), fr.y), amp);
-              };
-              std::vector<float> above(q.x, -1e9f);
-              for (int y = 0; y < q.y; y++) {
-                  float left = -1e9f;
-                  for (int x = 0; x < q.x; x++) {
-                      const vec3 s = map(vec2(x, y), d);
-                      CHECK(s.x >= -0.5001f && s.y >= -0.5001f && s.x <= W - 0.4999f && s.y <= H - 0.4999f, "outside: %d %d -> %f %f", x, y, s.x, s.y);
-                      if (x) minStep = min(minStep, s.x - left);
-                      if (y) minStep = min(minStep, s.y - above[x]);
-                      left = s.x; above[x] = s.y;
-                      if (fails > 20) return 1;
+              tnF.assign(gw * gh, vec2(0));
+              for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
+                  int d2 = (reach + 1) * (reach + 1);
+                  for (int k = 0; k * k < d2; k++) {
+                      if (y >= k) d2 = min(d2, row[(y - k) * gw + x] * row[(y - k) * gw + x] + k * k);
+                      if (y + k < gh) d2 = min(d2, row[(y + k) * gw + x] * row[(y + k) * gw + x] + k * k);
                   }
+                  tnF[y * gw + x] = vec2(std::sqrt(float(d2)) * float(cell), 1.f);
               }
-              for (int i = 0; i < 200; i++) { const vec2 p(std::floor(un(g) * W), std::floor(un(g) * H)); const vec3 s = map(p, vec2(0)); CHECK(vec2(s) == p, "no turn moves %f %f", p.x, p.y); }
+              auto stands = [&](vec2 p) {
+                  const int x = int((p.x + .5f) / cell), y = int((p.y + .5f) / cell);
+                  return x >= 0 && y >= 0 && x < gw && y < gh && st[y * gw + x];
+              };
+              const float ang = 6.2831853f * un(g);
+              const vec2 d = tnCap((it < 3 ? 1000.f : 2.f * m * un(g) * un(g)) * vec2(cos(ang), sin(ang)), W, f);
+              for (int k = 0; k < 20000; k++) {
+                  const vec2 p(std::floor(un(g) * W), std::floor(un(g) * H)), X = p - 0.5f * (vec2(W, H) - 1.f), D = X - tnSource(X, d, f);
+                  const vec3 s = tnMap(p, vec2(W, H), d, f, float(cell));
+                  const float L = length(D);
+                  n++;
+                  if (vec2(tnMap(p, vec2(W, H), vec2(0), f, float(cell))) != p) still++;
+                  if (s.x < -0.5001f || s.y < -0.5001f || s.x > W - 0.4999f || s.y > H - 0.4999f) outside++;
+                  if (stands(p)) { if (vec2(s) != p) moved++; continue; }
+                  if (p.x < 3 * L + 2 || p.y < 3 * L + 2 || p.x > W - 3 * L - 3 || p.y > H - 3 * L - 3) continue;   // (the border stretches: tnSoft)
+                  if (stands(vec2(s))) under++;
+                  const vec2 u = L > 0 ? D * (-1.f / L) : vec2(0);   // towards the source: a standing part within the cone there?
+                  float near = 1e9f;
+                  for (float t = 0; t < 3 * L; t += 2) near = min(near, tnField(p + t * u).x - t * .35f);
+                  if (near > cell * 1.4f) { open++; if (s.z < 0.999f) slow++; }
+                  const vec3 s2 = tnMap(p + u, vec2(W, H), d, f, float(cell));
+                  if (dot(vec2(s2) - vec2(s), u) < -0.05f) fold++;   // a step back along the walk
+              }
           }
-          CHECK(minStep > 0.f, "%dx%d: the map folds: %f", q.x, q.y, minStep);
-          printf("turn %dx%d: longest %.1f px, tnSource off %.5f px, centre off %.4f px, smallest step %.3f\n", q.x, q.y, m, worstSrc, worstMid, minStep);
+          CHECK(!moved, "%dx%d: %ld standing px move", q.x, q.y, moved);
+          CHECK(!under, "%dx%d: %ld sources under a standing part", q.x, q.y, under);
+          CHECK(open > n / 10 && !slow, "%dx%d: %ld of %ld free px are slowed", q.x, q.y, slow, open);
+          CHECK(!outside, "%dx%d: %ld sources outside the picture", q.x, q.y, outside);
+          CHECK(!still, "%dx%d: no turn moves %ld px", q.x, q.y, still);
+          CHECK(fold <= n / 10000, "%dx%d: the map folds at %ld of %ld", q.x, q.y, fold, n);
+          printf("turn %dx%d: longest %.1f px, tnSource off %.5f px, centre off %.4f px, %ld samples: %ld free, %ld folds\n", q.x, q.y, m, worstSrc, worstMid, n, open, fold);
       }
       for (auto& b : {ivec2(64, 64), ivec2(511, 300), ivec2(512, 512)})   // the stored "sure" bytes: a mask rectangle of w px has (w + 3) / 4 words per row
           CHECK(tnSureAt((b.x + 3) / 4, b.y) == ivec2(0), "tnSureAt %dx%d", b.x, b.y);

@@ -120,7 +120,7 @@ enum class DebugView : uint8_t {
     Motion = 1,    // tint the pixels that move: hue = direction, strength = magnitude of this frame's motion field (see Settings::debugView)
     UiMask = 2,    // tint what static UI protection treats as UI in this frame, plus a 1 px outline of the box
     UiClean = 3,   // the generated frame with the UI taken out: the clean copy of curr (Crosshair / WholeScreen), or CrosshairV2's masked pixels filled from nearby pixels; never any colour or outline
-    Held = 4,      // the mouse turn (Settings::mouseTurn): red where the picture does not follow the mouse; drawn only while mouseTurnActive()
+    Held = 4,      // the mouse turn (Settings::mouseTurn): red where the picture does not follow the mouse (what stands; all of it until that is learned), if active
 };
 
 // Image formats (README.md / INTEGRATION.md "Formats"). Chosen at init() by InitInfo::viewFormat, which maps to exactly one:
@@ -442,15 +442,16 @@ struct Settings {
     uint32_t pyramidMinSide = 48;
 
     // ---- the mouse turn (MotionVersion::V4, RGB formats; every other version and format accepts and ignores it) ----
-    // mouseTurn: recordEstimate records what recordSynth's / recordSynthBlur's Turn needs (what stands still on the screen) and the pair's camera fit (readCameraFit);
-    // a synth with a Turn then turns the whole finished picture. false = exactly the library without it (same commands, nothing created). Runtime: setSettings() at
+    // mouseTurn: recordEstimate records what recordSynth's / recordSynthBlur's Turn needs (what stands on the screen, learned from recordEstimate's pairTurn) and the
+    // pair's camera fit (readCameraFit); a synth with a Turn then turns the finished picture's scenery, all at one speed; what stands (HUD, own weapon) stays.
+    // false = exactly the library without it (same commands, nothing created). Runtime: setSettings() at
     // any time, acts from the next recordEstimate; its pipelines, a full-resolution image and the readback buffer are created the first time it is on.
     bool mouseTurn = false;
     float mouseFocal = 2.0f / 3.0f;   // the camera's focal length / picture height, [0.1, 10]: 0.5 / tan(vertical fov / 2). 2/3 = Source games at fov 90 (any aspect)
 };
 
 // recordSynth / recordSynthBlur: how far the content at the picture's centre moves (what the mouse did since the picture's instant), full-resolution px, right /
-// down positive. A value that is not finite is ignored.
+// down positive. A value that is not finite is ignored. Also recordEstimate's pairTurn: the same between a pair's two frames.
 struct Turn { float x = 0.0f, y = 0.0f; };
 // readCameraFit: the turn the estimate measured for one pair, prev -> curr, full-resolution px at the centre. serial: which estimate (lastEstimateSerial()'s numbering).
 struct CameraFit { float shiftPx[2]; bool valid; uint32_t serial; };
@@ -603,7 +604,10 @@ public:
     // recordSynth takes up to 2 more (4 in all, the call is refused when they do not fit); Motion takes none.
     // recordSynth also returns false if no recordEstimate was recorded since init/resize, or if prev/curr
     // are not the views of the latest recordEstimate (it always uses the latest estimate).
-    bool recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr);
+    // pairTurn: the mouse turn (Settings::mouseTurn): how far the mouse turned the pair's content prev -> curr, full-resolution px at the centre
+    // (framegen::Decision::pairTurnX / Y). From it the library learns what stands on the screen: without it nothing is ever learned and then NOTHING turns.
+    // Ignored while !mouseTurnActive(); a value that is not finite counts as 0, 0.
+    bool recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr, Turn pairTurn = {});
     // turn: the mouse turn (Settings::mouseTurn). A turned synth takes TWO synth sets (at most kSetRing / 2 of them per beginFrame()).
     bool recordSynth(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t, Turn turn = {});
     bool record(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t = 0.5f);
@@ -631,6 +635,7 @@ public:
     bool recordSynthBlur(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t0, float t1, Turn turn = {});
 
     // ---- Mouse turn (Settings::mouseTurn) ----
+    // recordEstimate takes the pair's turn (pairTurn) and learns from it what stands; recordSynth / recordSynthBlur take the Turn to draw.
     // True if the next estimate and its synths can turn: V4 selected, mouseTurn on, an RGB format, everything created.
     bool mouseTurnActive() const;
     // While active, every recordEstimate copies the pair's fit into a small host-visible ring of 4 slots. serial 1, 2, ... counts those estimates.

@@ -84,7 +84,7 @@ public:
   // recordSynth ends with COMPUTE SHADER_WRITE -> COMPUTE SHADER_READ; recordEstimate ends with a COMPUTE -> COMPUTE barrier.
   bool recordObserve(VkCommandBuffer cb, Frame frame);                               // once per NEW real frame, only if Settings::uiProtection != Off (see "Static UI protection")
   bool recordTrack(VkCommandBuffer cb, Frame frame);                                 // instead of recordObserve for a real frame passed through without generating: keeps the UI counters warm (see "Static UI protection")
-  bool recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr);            // passes 1-8, once per real pair
+  bool recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr, Turn pairTurn = {});   // passes 1-8, once per real pair; pairTurn: see "Mouse turn"
   bool recordSynth(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t);   // frame at t in (0,1)
   bool record(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t = 0.5f); // = estimate + synth
   bool recordSynthBlur(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t0, float t1);   // motion blur over [t0, t1] (see "Motion blur")
@@ -377,7 +377,7 @@ New (design: `gpu/V4.md`). Measured on an RX 7900 XTX with library 45d672f and u
 
 **Memory of the last pair.** The host has nothing to do. It is used only when this pair's `prev` is the last pair's `curr`, which the library checks itself from the picture.
 
-**Device memory** at `flowScale` 2, computed from `v4Layout` and `v3Layout` (V3's three buffers + V4's state buffer): 1080p 56.0 + 17.3 = 73.3 MiB, 1440p 99.5 + 30.7 = 130.2 MiB, 4K 223.9 + 69.0 = 292.9 MiB (plus 0.3 MiB at every size for the mouse turn's region); a motion-blurred output adds what it adds under V3 (7.9 MiB per interior sample at 1080p).
+**Device memory** at `flowScale` 2, computed from `v4Layout` and `v3Layout` (V3's three buffers + V4's state buffer): 1080p 56.0 + 17.3 = 73.3 MiB, 1440p 99.5 + 30.7 = 130.2 MiB, 4K 223.9 + 69.0 = 292.9 MiB (plus 0.7 MiB at every size for the mouse turn's region); a motion-blurred output adds what it adds under V3 (7.9 MiB per interior sample at 1080p).
 
 **Tests only.** `Interpolator::setDebugV4(off)` runs V3's passes in place of V4's (bits: 1 edges, 2 occlusion and fill, 4 projection and synthesis, 8 memory off; 16: CrosshairV2's pasted UI stays in the estimate).
 
@@ -397,7 +397,9 @@ New (design: `gpu/V4.md`). Measured on an RX 7900 XTX with library 45d672f and u
 
 ## Mouse turn (`Settings::mouseTurn`)
 
-**Experimental: not tried in a game yet** (first GPU runs: `gpu/V4.md` section 11, "Checked and not checked"). The generated frame is V4's normal one. After it is finished, the whole picture is turned by one perspective rotation: by what the mouse has done since the frame's instant. Design, maths and limits: `gpu/V4.md` section 11. Off by default; off = no change to any command, SPIR-V or pacer decision. It acts only with `MotionVersion::V4` in an RGB format (`mouseTurnActive()`), and only while the pacer generates pictures (not in pass-through, real rate, warm-up or video).
+**Experimental.** The first version was played in two games; this version has not run on a GPU yet (`gpu/V4.md` section 11, "Checked and not checked"). The generated frame is V4's normal one. After it is finished, it is turned by one perspective rotation, by what the mouse has done since the frame's instant: the scenery at one speed everywhere, while what stands on the screen (HUD, own weapon) stays. Design, maths and limits: `gpu/V4.md` section 11. Off by default; off = no change to any command, SPIR-V or pacer decision. It acts only with `MotionVersion::V4` in an RGB format (`mouseTurnActive()`), and only while the pacer generates pictures (not in pass-through, real rate, warm-up or video).
+
+**A host must now pass each pair's turn to `recordEstimate`** (below): without it nothing turns.
 
 **The host needs** `uiProtection = CrosshairV2` (without it the crosshair turns with the picture), the raw relative mouse motion with a time stamp, and to know when the game has the mouse. It passes the renderer's camera fits to the pacer, and the pacer's turn to the renderer. Thin lines through the middle (a sniper scope's) turn with the picture outside the CrosshairV2 box; a larger box (`Settings::uiBoxWidth` / `uiBoxHeight`, up to 512 x 512 px around the centre) keeps them in place. The box must cover the whole crosshair, because what sticks out turns with the picture and shows as a displaced copy.
 
@@ -407,6 +409,7 @@ New (design: `gpu/V4.md`). Measured on an RX 7900 XTX with library 45d672f and u
 
 ```cpp
 struct Turn { float x, y; };   // how far the content at the picture's centre moves, full-res px, right / down positive
+bool recordEstimate(cb, prev, curr, Turn pairTurn = {});
 bool recordSynth(cb, prev, curr, out, t, Turn turn = {});
 bool recordSynthBlur(cb, prev, curr, out, t0, t1, Turn turn = {});
 bool mouseTurnActive() const;
@@ -415,6 +418,7 @@ uint32_t lastEstimateSerial() const;
 bool readCameraFit(CameraFit& out, uint32_t after = 0);
 ```
 
+- **The pair's turn (required).** `fg.recordEstimate(cb, prev, curr, framegen::Turn{d.pairTurnX, d.pairTurnY})`, with the decision `d` of the paint that records that pair's estimate. From it the library learns what stands on the screen. Until it has seen about 0.1 .. 0.18 picture widths of turning (again after `init` / `resize`), nothing turns. A new HUD part or weapon stands after about as much.
 - **Fits.** While active every `recordEstimate` (and `record`) gets the next serial. Note which pair it was: `lastEstimateSerial()` right after the call, if `mouseTurnActive()`. A fit is there once its command buffer has completed; drain the ring (4 slots) in a loop, for example once per paint:
 
   ```cpp
@@ -424,9 +428,9 @@ bool readCameraFit(CameraFit& out, uint32_t after = 0);
 
   Serials start again after `init()`: reset `lastFit` then.
 - **Two synth sets.** A turned synth takes two of the `kSetRing` synth sets (at most `kSetRing / 2` turned synths per `beginFrame()`). While the mouse moves, a pair can get more synths than `kMaxSynthsPerPair`: do not size the ring from that constant.
-- **Debug view.** `DebugView::Held` tints red where the picture does not follow the mouse.
+- **Debug view.** `DebugView::Held` tints red where the picture does not follow the mouse (all of it until what stands is learned).
 - **Time stamps.** `hold` in the estimate, `turn` in a turned synth (after `synth` / `blur synth`): a host that sums them into `estimateMs` / `synthMs` for the cost guard must include both.
-- **First use.** The first `setSettings` / `init` with `mouseTurn` creates 4 pipelines, a full-res image and a small host-visible buffer (false if that fails). V4's state buffer is 331 KiB larger with or without the setting.
+- **First use.** The first `setSettings` / `init` with `mouseTurn` creates 4 pipelines, a full-res image and a small host-visible buffer (false if that fails). V4's state buffer is 688 KiB larger with or without the setting.
 
 **Pacer** (`gpu/pacing.h`):
 
@@ -434,7 +438,7 @@ bool readCameraFit(CameraFit& out, uint32_t after = 0);
 struct MouseEvent { Ns tNs = 0; float dx = 0.0f, dy = 0.0f; };   // raw counts; tNs on the clock of Inputs::now
 Inputs:   bool mouseTurn = false; const MouseEvent *mouse = nullptr; int mouseCount = 0; bool pointerCaptured = false; float mouseCatchUp = 0.0f; float mouseAmount = 1.0f;
 Decision: float turnX = 0.0f, turnY = 0.0f;   // pass on as framegen::Turn (0, 0 = no turn)
-          float pairTurnX = 0.0f, pairTurnY = 0.0f;   // not for the host to use yet: ignore
+          float pairTurnX = 0.0f, pairTurnY = 0.0f;   // pass on to recordEstimate of the decision's pair
 void Pacer::OnCameraFit( uint64_t ulPrevId, uint64_t ulCurrId, float flShiftX, float flShiftY, bool bValid );
 Report:   bool mouseReady; float mouseStrength, mouseGain, mouseLagMs, mouseMatch, mouseTurnPx; uint32_t mouseFits;
 ```
@@ -443,7 +447,7 @@ Report:   bool mouseReady; float mouseStrength, mouseGain, mouseLagMs, mouseMatc
 - **`pointerCaptured`**: the game hides its cursor and no overlay is open. Do not ask for a pointer lock on top of it. While not captured, events are dropped.
 - **`mouseCatchUp`** 0..1 (default 0): how much of the game's own lag is removed on top of frame generation's delay. A host's slider should start at 1: at high frame rates generation adds only a few ms.
 - **`mouseAmount`** 0..1 (default 1): how much of the turn is shown; the host computes it. 0 = the decisions are those without the feature, but it keeps calibrating. A change is followed over the fade times below, never as a jump. A value that is not finite counts as 0. For a strength that follows the frame rate, for example `clamp((fps - 60) / 35, 0, 1)` with `fps` smoothed over about half a second (nothing at 60 fps, all of it from 95 fps).
-- **`Decision::pairTurnX` / `pairTurnY`**: how far the mouse moved the content between the frames of the decision's pair, in the units of `turnX` / `turnY`, whatever `mouseAmount` above 0 is (0, 0: no pair, or no turn in play). Meant for `recordEstimate` of the same pair in a later version of the renderer; ignore it until then.
+- **`Decision::pairTurnX` / `pairTurnY`**: how far the mouse moved the content between the frames of the decision's pair, in the units of `turnX` / `turnY`, whatever `mouseAmount` above 0 is (0, 0: no pair, or no turn in play). Pass it to `recordEstimate` of the same pair. With `mouseAmount` 0 it is 0, 0, so nothing is learned meanwhile.
 - **Camera fits.** Hand in every fit, invalid ones too, oldest first. The two ids of a fit must be in order and among the last 16 real frames; they need not be neighbours.
 - **Calibration** needs no setting. From the fits it learns the px per count and the game's lag, both from how the picture's speed CHANGES with the mouse's, so the player's own steps next to a wall do not switch it off. The lag is kept as a share of the game's frame interval, so it follows a change of the frame rate as soon as the new rate has settled. The factor is kept through spectating and menus. A new stream key, a new `FrameFormat` or `Reset()` clears it.
 - **When the picture does not follow the mouse** `mouseReady` goes false: after about 0.5-1.5 s of a moving mouse while spectating (a mouse that moves only slowly turns about 1 px and may stay on), and likewise when the factor in use is more than about twice too large (a lowered sensitivity, a slow scope), until it has been learned again. A factor that is too small only makes the turn weaker.

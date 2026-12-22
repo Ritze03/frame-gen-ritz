@@ -880,7 +880,9 @@ struct V4Layout {
     int w[16]{}, h[16]{}, gw[16]{}, gh[16]{};   // index = level (1 .. T): size and 4x4 block grid
     uint64_t words = 0, turn = 0;   // turn: the mouse turn's region at the end (shaders/v4_turn.glsl TN_*; v4_common.glsl does not know it)
 };
-static const uint64_t kTurnWords = 84752;
+static const uint64_t kTurnWords = 176144;   // TN_SURE + TN_SURE_ROW x 512
+// The side of the mouse turn's cells in flow px (at most TN_GRID cells each way): v4_hold's grid and the one v4_turn reads must be the same
+static int v4TurnCell(int fw, int fh) { return std::max(1, (std::max(fw, fh) + 191) / 192); }
 static V4Layout v4Layout(uint32_t W, uint32_t H, uint32_t flowScale) {
     V4Layout L;
     const int fw = rintHalfEven(W * (1.0 / flowScale)), fh = rintHalfEven(H * (1.0 / flowScale));
@@ -2882,9 +2884,9 @@ void recordV2Estimate(Rec& r, const std::vector<Level>& lv) {
 }
 // MotionVersion::V4's estimate after luma and CrosshairV2's luma fill (shared with V3): exactly gpu/V4.md section 1's order, `|` there = cbar() here. um = curr's
 // UI entry when its pasted UI leaves the estimate (v4_ui), else null; sure = curr's entry when the turn marks its sure UI pixels (v4_sure), else null. With
-// either, the set holds the pair's masks.
+// either, the set holds the pair's masks. pairTurn: recordEstimate's, for the mouse turn's v4_hold.
 // V3's own passes get V3's push block as V3 records them; V4's get pc.n = T. setDebugV4's bits swap V3's passes in.
-void recordV4Estimate(Rec& r, const UiEntry* um, const UiEntry* sure) {
+void recordV4Estimate(Rec& r, const UiEntry* um, const UiEntry* sure, Turn pairTurn) {
     Interpolator::Impl& I = r.I;
     const V3Layout V = v3Layout(I.W, I.H, I.set.flowScale);
     const V4Layout L = v4Layout(I.W, I.H, I.set.flowScale);
@@ -2971,23 +2973,27 @@ void recordV4Estimate(Rec& r, const UiEntry* um, const UiEntry* sure) {
     r.runV3(P_V3_ENCLOSE, v3, divUp(divUp(V.fw, 8) * divUp(V.fh, 8), 64), 1);   // (enclose, decide and keep write disjoint words)
     r.runV3(P_V3_DECIDE, v3, 1, 1);
     r.runV3(P_V4_KEEP, v, divUp(V.fw, 8), divUp(V.fh, 8));
-    // Settings::mouseTurn (beside them: these read FF, K_CUR and the memory slot v4_keep does not write, and write only the turn's region): what stands still
-    // (v4_hold, 3 steps), the pair's fit for the host, and the sure UI pixels
+    // Settings::mouseTurn. Beside them: the pair's fit for the host and for v4_hold (v4_turnfit reads FF, the camera and the hold of the pairs before and writes the
+    // turn's region only) and the sure UI pixels (v4_sure)
     const bool turn = I.turnActive();
     V3PC t = v3;
     if (turn) {
-        const int c = std::max(1, (std::max(V.fw, V.fh) + 79) / 80);
+        const int c = v4TurnCell(V.fw, V.fh);
         t.lw = (int)L.turn; t.lvl = c; t.gw = (V.fw + c - 1) / c; t.gh = (V.fh + c - 1) / c;
-        t.t0 = I.set.mouseFocal * (float)I.H;   // v4_turnfit: f, full-res px
-        r.runV3(P_V4_HOLD, t, divUp(t.gw, 8), divUp(t.gh, 8));
+        t.t0 = I.set.mouseFocal * (float)I.H;   // f, full-res px
+        const bool known = std::isfinite(pairTurn.x) && std::isfinite(pairTurn.y);
+        t.t1 = known ? pairTurn.x : 0.0f;   // v4_hold: how far the mouse turned the pair (0, 0: unknown)
+        t.smear = known ? pairTurn.y : 0.0f;
         r.runV3(P_V4_TURNFIT, t, 1, 1);
         if (sure) r.runV3(P_V4_SURE, t, divUp(std::min((sure->wr.w + 3) / 4, 128), 8), divUp(std::min(sure->wr.h, 512), 8));
     }
     r.cbar();
     r.stamp("decide");
     if (turn) {
-        for (t.iter = 1; t.iter <= 2; t.iter++) {
-            r.runV3(P_V4_HOLD, t, divUp(t.gw, 8), divUp(t.gh, 8));
+        // what stands on the screen (v4_hold, 5 steps; iter 0 reads the fit and v3_decide's cut, both behind the barrier above; iter 2 is one group)
+        for (t.iter = 0; t.iter <= 4; t.iter++) {
+            if (t.iter == 2) r.runV3(P_V4_HOLD, t, 1, 1);
+            else r.runV3(P_V4_HOLD, t, divUp(t.gw, 8), divUp(t.gh, 8));
             r.cbar();
         }
         r.stamp("hold");
@@ -3405,7 +3411,7 @@ bool Interpolator::recordTrack(VkCommandBuffer cb, Frame frame) {
     return I.uiTrackRecord(cb, frame);
 }
 
-bool Interpolator::recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr) {
+bool Interpolator::recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr, Turn pairTurn) {
     if (!m || !m->W) return false;
     Impl& I = *m;
     if (!I.framesOk(prev) || !I.framesOk(curr)) return false;
@@ -3520,7 +3526,7 @@ bool Interpolator::recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr) {
         r.stamp("ui_fill");
     }
     if (I.mv4()) {
-        recordV4Estimate(r, um, sure);
+        recordV4Estimate(r, um, sure, pairTurn);
         return true;
     }
     if (I.mv3()) {
@@ -4043,7 +4049,7 @@ bool Interpolator::Impl::v3Synth(VkCommandBuffer cb, Frame srcP, Frame srcC, Fra
         r.stamp(name);
         set_ = takeSet(R_SYNTH, Frame(turnView), curr, out, false, rejectMasks(cb));
         const V3Layout V = v3Layout(W, H, set.flowScale);
-        const int c = std::max(1, (std::max(V.fw, V.fh) + 79) / 80);
+        const int c = v4TurnCell(V.fw, V.fh);
         const TurnPC tp{(int)W, (int)H, (V.fw + c - 1) / c, (V.fh + c - 1) / c, c * (int)set.flowScale, (int)v4Layout(W, H, set.flowScale).turn,
                         set.debugView == DebugView::Held ? 1 : 0, set.mouseFocal * (float)H, turn.x, turn.y};
         CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set_, 0, nullptr);
