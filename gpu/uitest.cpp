@@ -176,6 +176,7 @@ struct Scene {
     // uiHook (tests): called for every UI pixel of an INTEGER frame f with the UI colour in px (RGBA, may be rewritten: erase
     // it by copying `under`, the pixel without UI) so a test can make the crosshair change, shrink or flash.
     std::function<void(int f, int x, int y, uint8_t* px, const uint8_t* under)> uiHook;
+    std::function<std::vector<uint8_t>(double t)> plain;   // (v4TurnCheck) set: the picture under the UI, in place of the panned background
     Scene(int w, int h, int nf, int cxOff, int cyOff, int arm = 16, int nObj = 16) : W(w), H(h), NF(nf) {
         bgW = W + kPanX * (NF + 1);
         bgH = H + kPanY * (NF + 1);
@@ -234,7 +235,9 @@ struct Scene {
     std::vector<uint8_t> frame(double t, bool withUi = true) const {
         std::vector<uint8_t> f((size_t)W * H * 4);
         int ox = (int)std::lround(t * kPanX), oy = (int)std::lround(t * kPanY);
-        for (int y = 0; y < H; y++) memcpy(&f[(size_t)y * W * 4], &bg[((size_t)(y + oy) * bgW + ox) * 4], (size_t)W * 4);
+        if (plain) f = plain(t);
+        else
+            for (int y = 0; y < H; y++) memcpy(&f[(size_t)y * W * 4], &bg[((size_t)(y + oy) * bgW + ox) * 4], (size_t)W * 4);
         for (const Obj& o : objs) {
             int px = o.x0 + (int)std::lround(o.vx * t), py = o.y0 + (int)std::lround(o.vy * t);
             for (int y = std::max(py, 0); y < std::min(py + o.h, H); y++)
@@ -294,9 +297,15 @@ static bool makeInterp(Interpolator& fg, int W, int H, const Settings& s) {
     return fg.init(info);
 }
 
+#ifndef UITEST_NO_MOTION
+struct TurnRun { Turn turn; CameraFit fit{}; };   // (v4TurnCheck) the mouse turn of the last pair's synths; its estimate's camera fit (serial 0: none read)
+#else
+struct TurnRun;
+#endif
+
 // Runs the 12-frame sequence through a ring of 4 views; observes explicitly or implicitly. hashes (Off check).
 static Result runSequence(const Scene& sc, const Settings& s, bool explicitObserve, std::vector<uint64_t>* hashes,
-                          const std::function<void(Interpolator&, int)>& hook = nullptr, bool blur2 = false) {
+                          const std::function<void(Interpolator&, int)>& hook = nullptr, bool blur2 = false, TurnRun* tr = nullptr) {
     Interpolator fg;
     if (!makeInterp(fg, sc.W, sc.H, s)) { fprintf(stderr, "init failed\n"); exit(1); }
     Img ring[4];
@@ -321,9 +330,16 @@ static Result runSequence(const Scene& sc, const Settings& s, bool explicitObser
             Img& prv = ring[(f - 1) % 4];
             bool last = f == sc.NF - 1;
             if (!fg.recordEstimate(cb, prv.view, cur.view)) { fprintf(stderr, "estimate failed\n"); exit(1); }
+#ifndef UITEST_NO_MOTION
+            if (last && tr) {
+                if (!fg.recordSynth(cb, prv.view, cur.view, outs[0].view, 0.5f, tr->turn) || !fg.recordSynth(cb, prv.view, cur.view, outs[1].view, 0.25f, tr->turn)) { fprintf(stderr, "turned synth failed\n"); exit(1); }
+            } else
+#endif
+            {
             if (!fg.recordSynth(cb, prv.view, cur.view, outs[0].view, 0.5f)) { fprintf(stderr, "synth failed\n"); exit(1); }
             // blur2: the second output is a motion-blurred one (window [0.25, 0.75], blurSamples of the settings) instead of t = 0.25
             if (last && !(blur2 ? fg.recordSynthBlur(cb, prv.view, cur.view, outs[1].view, 0.25f, 0.75f) : fg.recordSynth(cb, prv.view, cur.view, outs[1].view, 0.25f))) { fprintf(stderr, "synth failed\n"); exit(1); }
+            }
         }
         submit();
         if (f > 0) {
@@ -333,6 +349,9 @@ static Result runSequence(const Scene& sc, const Settings& s, bool explicitObser
         }
     }
     vkDeviceWaitIdle(dev);
+#ifndef UITEST_NO_MOTION
+    if (tr && fg.lastEstimateSerial()) fg.readCameraFit(tr->fit, fg.lastEstimateSerial() - 1);   // the oldest above it: the last pair's
+#endif
     fg.destroy();
     for (auto& r : ring) { vkDestroyImageView(dev, r.view, nullptr); vkDestroyImage(dev, r.img, nullptr); vkFreeMemory(dev, r.mem, nullptr); }
     for (auto& o : outs) { vkDestroyImageView(dev, o.view, nullptr); vkDestroyImage(dev, o.img, nullptr); vkFreeMemory(dev, o.mem, nullptr); }
@@ -1011,6 +1030,225 @@ static void v4CrosshairCheck() {
     }
     kPanX = oldPanX; kPanY = oldPanY;
 }
+
+// ---------------------------------------------------------------- V4: the mouse turn (Settings::mouseTurn)
+// p (px from the centre) of a camera turned by the angle th about the axis across (ux, uy) sees what the unturned camera sees at the returned point: the exact
+// rotation of the ray (focal length f px). The content at the centre moves f tan(th) along (ux, uy). Bilinear, clamped to src's edge.
+static std::vector<uint8_t> turnPicture(const std::vector<uint8_t>& src, int sw, int sh, int W, int H, double f, double ux, double uy, double th) {
+    std::vector<uint8_t> r((size_t)W * H * 4);
+    const double c = std::cos(th), s = std::sin(th);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const double X = x - 0.5 * (W - 1), Y = y - 0.5 * (H - 1), a = ux * X + uy * Y, k = f / (f * c + a * s), da = a * c - f * s - a;
+            const double px = std::min(std::max(k * (X + da * ux) + 0.5 * (sw - 1), 0.0), sw - 1.001), py = std::min(std::max(k * (Y + da * uy) + 0.5 * (sh - 1), 0.0), sh - 1.001);
+            const int ix = (int)px, iy = (int)py;
+            const double fx = px - ix, fy = py - iy;
+            const uint8_t* p = &src[((size_t)iy * sw + ix) * 4];
+            const uint8_t* q = p + (size_t)sw * 4;
+            for (int ch = 0; ch < 4; ch++)
+                r[((size_t)y * W + x) * 4 + ch] = (uint8_t)std::lround((p[ch] * (1 - fx) + p[ch + 4] * fx) * (1 - fy) + (q[ch] * (1 - fx) + q[ch + 4] * fx) * fy);
+        }
+    return r;
+}
+
+// A camera that TURNS over one big texture (14 px to the side, 6 px down per frame at the centre, f = 2/3 H) with, still on top, the 5x5 crosshair of
+// v4CrosshairCheck, the HUD box and a textured 300x250 block in the lower right corner (the "weapon"). The turn is given to the last pair's synths.
+// The limits are goals, not measured yet.
+static void v4TurnCheck() {
+    const int W = 1280, H = 960, NF = 16;
+    const double f = 2.0 / 3.0 * H;
+    printf("\nV4, mouse turn (%dx%d, %d frames):\n", W, H, NF);
+    const int oldPanX = kPanX, oldPanY = kPanY;
+    kPanX = kPanY = 0;   // (no panning: the pictures below the UI come from Scene::plain)
+    const int TW = 2048, TH = 1536;
+    Scene tex(TW, TH, 0, 0, 0, 7, 0), grain = tex;   // its background = the texture: smooth noise
+    ghostBackground(grain, 2);                        // ... and with fine grain (what CrosshairV2 takes for UI while it stands still)
+    Scene sc(W, H, NF, 0, 0, 7, 0);
+    for (size_t i = 0; i < (size_t)W * H; i++)
+        if (sc.ui[i] == 1) { sc.ui[i] = 0; memset(&sc.uiCol[i * 4], 0, 4); }   // the scene's own crosshair goes
+    for (int dy = -2; dy <= 2; dy++)
+        for (int dx = -2; dx <= 2; dx++) {
+            if (std::abs(dx) == 2 && std::abs(dy) == 2) continue;
+            const size_t i = (size_t)(sc.cy + dy) * W + sc.cx + dx;
+            const uint8_t v = std::abs(dx) + std::abs(dy) <= 1 ? 255 : 0;
+            sc.ui[i] = 1;
+            uint8_t* p = &sc.uiCol[i * 4];
+            p[0] = 0; p[1] = v; p[2] = v; p[3] = 255;
+        }
+    const int wx = W - 300, wy = H - 250;
+    for (int y = wy; y < H; y++)
+        for (int x = wx; x < W; x++) {
+            const size_t i = (size_t)y * W + x;
+            const float v = 40.0f + 130.0f * vnoise(x, y, 14, 201) + 50.0f * vnoise(x, y, 4, 202);
+            sc.ui[i] = 4;
+            uint8_t* p = &sc.uiCol[i * 4];
+            p[0] = (uint8_t)v; p[1] = (uint8_t)(v * 0.85f); p[2] = (uint8_t)(v * 0.6f); p[3] = 255;
+        }
+    // the camera: angle(t) radians about the axis across (ux, uy), stepping by atan(pair px / f) per frame
+    const double len = std::hypot(14.0, 6.0), ux = 14.0 / len, uy = 6.0 / len, step = std::atan(len / f);
+    sc.plain = [&](double t) { return turnPicture(tex.bg, TW, TH, W, H, f, ux, uy, (t - 0.5 * (NF - 1)) * step); };
+    Scene sn = sc;   // without UI
+    std::fill(sn.ui.begin(), sn.ui.end(), 0);
+    Settings off;
+    off.uiProtection = UiProtection::CrosshairV2;
+    off.uiBoxWidth = off.uiBoxHeight = 13;
+    off.hudBonus = 0.0f;
+    Settings on = off;
+    on.mouseTurn = true;
+    const auto real = sc.frame(NF - 1);
+    const Turn tn{20.0f, -8.0f};
+
+    // a. no turn = the setting off
+    {
+        TurnRun z;
+        const Result a = runSequence(sc, off, true, nullptr), b = runSequence(sc, on, true, nullptr, nullptr, false, &z);
+        expect(a.out[0] == b.out[0] && a.out[1] == b.out[1], "turn: mouseTurn on with turn (0, 0) gives the bytes of mouseTurn off");
+    }
+    // b. without UI: at the centre the turned picture is the unturned one, rotated by the turn
+    {
+        TurnRun z, t{tn};
+        const Result u = runSequence(sn, on, true, nullptr, nullptr, false, &z), r = runSequence(sn, on, true, nullptr, nullptr, false, &t);
+        const double d = std::hypot((double)tn.x, (double)tn.y);
+        const auto want = turnPicture(u.out[0], W, H, W, H, f, tn.x / d, tn.y / d, d / f), anti = turnPicture(u.out[0], W, H, W, H, f, tn.x / d, tn.y / d, -d / f);
+        double m = 0, ma = 0;
+        size_t n = 0;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                if (std::hypot(x - 0.5 * (W - 1), y - 0.5 * (H - 1)) > 48.0) continue;
+                const size_t i = (size_t)y * W + x;
+                for (int c = 0; c < 3; c++) {
+                    m += std::abs((int)r.out[0][i * 4 + c] - (int)want[i * 4 + c]);
+                    ma += std::abs((int)r.out[0][i * 4 + c] - (int)anti[i * 4 + c]);
+                }
+                n += 3;
+            }
+        m /= (double)n; ma /= (double)n;
+        printf(" turn (20, -8), 48 px around the centre: mean difference to the rotated picture %.2f, to the opposite rotation %.2f\n", m, ma);
+        expect(m <= 3.0, "turn: the centre is the unturned picture rotated by the turn (mean difference <= 3 levels)");
+        expect(ma >= 3.0 * m, "turn: control, the opposite rotation is at least 3 times as far off");
+    }
+    // c. - e. with the UI
+    {
+        TurnRun t{tn}, tb{tn};
+        const Result r = runSequence(sc, on, true, nullptr, nullptr, false, &t), ref = runSequence(sn, on, true, nullptr, nullptr, false, &tb);
+        size_t xhBad = 0, hudBad = 0, wpBad = 0, art = 0;
+        for (int k = 0; k < 2; k++)
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++) {
+                    const size_t i = (size_t)y * W + x;
+                    int dr = 0, dn = 0;
+                    for (int c = 0; c < 3; c++) {
+                        dr = std::max(dr, std::abs((int)r.out[k][i * 4 + c] - (int)real[i * 4 + c]));
+                        dn = std::max(dn, std::abs((int)r.out[k][i * 4 + c] - (int)ref.out[k][i * 4 + c]));
+                    }
+                    if (sc.ui[i] == 1) xhBad += dr > 0;
+                    else if (k == 0 && std::abs(x - sc.cx) <= 48 && std::abs(y - sc.cy) <= 48) art += dn > 24;
+                    if (x >= sc.hx0 + 8 && x < sc.hx1 - 8 && y >= sc.hy0 + 8 && y < sc.hy1 - 8) hudBad += dr > 1;
+                    if (x >= wx + 8 && x < W - 8 && y >= wy + 8 && y < H - 8) wpBad += dr > 1;
+                }
+        printf(" turn (20, -8) with UI: crosshair px wrong %zu, artifact px %zu, HUD px off %zu, weapon px off %zu\n", xhBad, art, hudBad, wpBad);
+        expect(xhBad == 0, "turn: the crosshair is pixel-exact");
+        expect(art <= 8, "turn: no copy of the crosshair next to it (at most 8 px within 48 differ by > 24 levels from the run without UI)");
+        expect(hudBad == 0, "turn: the HUD box, 8 px inside its edges, equals the real frame within 1 level");
+        expect(wpBad == 0, "turn: the weapon block, 8 px inside its edges, equals the real frame within 1 level");
+        const CameraFit& cf = t.fit;
+        const double err = std::hypot(cf.shiftPx[0] - 14.0, cf.shiftPx[1] - 6.0);
+        printf(" camera fit: valid %d, %.2f, %.2f (truth 14, 6)\n", (int)cf.valid, cf.shiftPx[0], cf.shiftPx[1]);
+        expect(cf.serial != 0 && cf.valid && err <= 0.03 * len + 0.3, "turn: readCameraFit of the last pair is valid and within 3 % + 0.3 px");
+    }
+    // f. still for 10 frames, then 11 px per frame: the scenery in a 48 px box that counted as UI is not pasted at its old place
+    for (int moving : {1, 3, 6}) {
+        const int nf = 10 + moving;
+        const double st = std::atan(11.0 / f);
+        Scene m = sc;
+        m.NF = nf;
+        m.plain = [&](double t) { return turnPicture(grain.bg, TW, TH, W, H, f, 1.0, 0.0, std::max(t - 9.0, 0.0) * st); };
+        Scene mn = m;
+        std::fill(mn.ui.begin(), mn.ui.end(), 0);
+        Settings s = on;
+        s.uiBoxWidth = s.uiBoxHeight = 48;
+        Settings plainS = s;
+        plainS.uiProtection = UiProtection::Off;
+        TurnRun t{Turn{20.0f, 0.0f}}, tb = t;
+        const Result r = runSequence(m, s, true, nullptr, nullptr, false, &t), ref = runSequence(mn, plainS, true, nullptr, nullptr, false, &tb);
+        double sum = 0;
+        size_t n = 0;
+        for (int y = m.cy - 24; y < m.cy + 24; y++)
+            for (int x = m.cx - 24; x < m.cx + 24; x++) {
+                const size_t i = (size_t)y * W + x;
+                if (m.ui[i]) continue;
+                for (int c = 0; c < 3; c++) sum += std::abs((int)r.out[0][i * 4 + c] - (int)ref.out[0][i * 4 + c]);
+                n += 3;
+            }
+        sum /= (double)n;
+        printf(" still, then 11 px (%d moving pairs), turn (20, 0), 48 px box: mean difference to the run without UI %.2f\n", moving, sum);
+        expect(sum <= 2.5, "turn: scenery that counted as UI is not pasted at its old place (mean difference <= 2.5 levels)");
+    }
+    // g. switching at run time: the same pair again and again (the memory of the last pair is then never used: the new prev is not the last curr)
+    {
+        const auto fa = sn.frame(NF - 2), fb = sn.frame(NF - 1);
+        const Settings voff = algo(Settings{});   // (V4: --algo)
+        Settings von = voff;
+        von.mouseTurn = true;
+        Settings v3 = von;
+        v3.motionVersion = MotionVersion::V3;
+        struct Set { uint32_t w, h; Img a, b, out; std::vector<uint8_t> fresh; };
+        Set sets[2] = {{(uint32_t)W, (uint32_t)H, {}, {}, {}, {}}, {640, 480, {}, {}, {}, {}}};
+        auto pair = [&](Interpolator& fg, Set& z, Turn t, std::vector<uint8_t>* res) {
+            begin();
+            fg.beginFrame();
+            const bool ok = fg.recordEstimate(cb, z.a.view, z.b.view) && fg.recordSynth(cb, z.a.view, z.b.view, z.out.view, 0.5f, t);
+            submit();
+            if (ok && res) *res = download(z.out, z.w, z.h);
+            return ok;
+        };
+        for (Set& z : sets) {
+            z.a = makeImage(z.w, z.h, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+            z.b = makeImage(z.w, z.h, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+            z.out = makeImage(z.w, z.h, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            begin();
+            for (Img* i : {&z.a, &z.b, &z.out}) imgBarrier(i->img, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+            submit();
+            std::vector<uint8_t> ca((size_t)z.w * z.h * 4), cbb = ca;   // the upper left z.w x z.h of the two frames
+            for (uint32_t y = 0; y < z.h; y++) {
+                memcpy(&ca[(size_t)y * z.w * 4], &fa[(size_t)y * W * 4], (size_t)z.w * 4);
+                memcpy(&cbb[(size_t)y * z.w * 4], &fb[(size_t)y * W * 4], (size_t)z.w * 4);
+            }
+            upload(ca, z.a, z.w, z.h);
+            upload(cbb, z.b, z.w, z.h);
+            Interpolator fg;
+            if (!makeInterp(fg, z.w, z.h, voff) || !pair(fg, z, {}, &z.fresh)) { fprintf(stderr, "turn: fresh instance failed\n"); exit(1); }
+            vkDeviceWaitIdle(dev);
+            fg.destroy();
+        }
+        Interpolator fg;
+        if (!makeInterp(fg, W, H, voff)) { fprintf(stderr, "init failed\n"); exit(1); }
+        std::vector<uint8_t> o;
+        auto same = [&](Set& z) { return pair(fg, z, {}, &o) && o == z.fresh; };
+        expect(!fg.mouseTurnActive() && same(sets[0]), "turn: mouseTurn off");
+        for (int k = 0; k < 2; k++) {
+            expect(fg.setSettings(von) && fg.mouseTurnActive() && same(sets[0]) && pair(fg, sets[0], tn, nullptr), "turn: mouseTurn on at run time (turn (0, 0) as fresh, a turned synth records)");
+            expect(fg.setSettings(voff) && !fg.mouseTurnActive() && same(sets[0]), "turn: mouseTurn off at run time");
+        }
+        expect(fg.setSettings(von) && same(sets[0]), "turn: on again");
+        expect(fg.setSettings(v3) && !fg.mouseTurnActive() && pair(fg, sets[0], tn, nullptr), "turn: V4 -> V3 (the setting does nothing)");
+        vkDeviceWaitIdle(dev);
+        fg.releaseUnusedMotion();
+        expect(pair(fg, sets[0], {}, nullptr), "turn: V3 after releaseUnusedMotion");
+        expect(fg.setSettings(von) && fg.mouseTurnActive() && same(sets[0]) && pair(fg, sets[0], tn, nullptr), "turn: V3 -> V4 again");
+        vkDeviceWaitIdle(dev);
+        fg.releaseUnusedMotion();
+        for (int k : {1, 0}) {
+            vkDeviceWaitIdle(dev);
+            expect(fg.resize(sets[k].w, sets[k].h, fmt()) && fg.mouseTurnActive() && same(sets[k]) && pair(fg, sets[k], tn, nullptr), "turn: after resize()");
+        }
+        vkDeviceWaitIdle(dev);
+        fg.destroy();
+        for (Set& z : sets)
+            for (Img* i : {&z.a, &z.b, &z.out}) { vkDestroyImageView(dev, i->view, nullptr); vkDestroyImage(dev, i->img, nullptr); vkFreeMemory(dev, i->mem, nullptr); }
+    }
+    kPanX = oldPanX; kPanY = oldPanY;
+}
 #endif
 
 // ---------------------------------------------------------------- CrosshairV2
@@ -1418,6 +1656,7 @@ static int v2Check(int W, int H) {
     ghostCheck();
 #ifndef UITEST_NO_MOTION
     if (algoV4()) v4CrosshairCheck();
+    if (algoV4()) v4TurnCheck();
 #endif
     if (algoV2()) staticMaskMotionCheck();
     return fails ? 1 : 0;
