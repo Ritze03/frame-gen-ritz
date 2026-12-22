@@ -7,7 +7,8 @@
 #include "common.glsl"
 #include "v4_turn.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
-// framegen.cpp TurnPC. cell: full-res px; off: the turn's region; view != 0: DebugView::Held; f: focal length, full-res px; d: the turn, not yet capped
+// framegen.cpp TurnPC. cell: full-res px; off: the turn's region; view: bit 0 = DebugView::Held, bit 1 = the estimate ran no v4_sure
+// (a box higher than half the picture is not taken out of the estimate, so nothing wrote the "sure" bytes; the crosshair must still stay in place); f: focal length, full-res px; d: the turn, not yet capped
 layout(push_constant) uniform TurnPC { int W, H, gw, gh, cell, off, view; float f; vec2 d; } pc;
 layout(set = 0, binding = 16, std430) readonly buffer V4Buf { uint vb[]; };
 
@@ -25,7 +26,7 @@ bool sureAt(ivec2 q) {
     if (any(lessThan(r, ivec2(0))) || any(greaterThanEqual(r, msz))) return false;
     const int sh = 8 * (r.x & 3);
     if (((urC[4 + r.y * mstride + (r.x >> 2)] >> sh) & 255u) != 255u) return false;
-    if (r.x >= 4 * TN_SURE_ROW || r.y >= 512) return true;   // beyond the stored bytes: the mask alone
+    if ((pc.view & 2) != 0 || r.x >= 4 * TN_SURE_ROW || r.y >= 512) return true;   // no stored byte: the mask alone
     return ((vb[pc.off + TN_SURE + r.y * TN_SURE_ROW + (r.x >> 2)] >> sh) & 255u) >= 2u;
 }
 bool sureIn(ivec2 lo, ivec2 hi) {
@@ -101,6 +102,6 @@ void main() {
         if (any(isnan(o.rgb)) || any(isinf(o.rgb))) o.rgb = texelFetch(texPrev, clamp(ivec2(floor(m.xy + 0.5)), ivec2(0), ivec2(pc.W - 1, pc.H - 1)), 0).rgb;
 #endif
     }
-    if (pc.view != 0) o.rgb = mix(o.rgb, vec3(RED, 0.0, 0.0), 0.5 * (1.0 - w));
+    if ((pc.view & 1) != 0) o.rgb = mix(o.rgb, vec3(RED, 0.0, 0.0), 0.5 * (1.0 - w));
     imageStore(outImg, p, o);
 }

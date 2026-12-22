@@ -651,6 +651,7 @@ struct UiPC {
 static_assert(sizeof(UiPC) <= 128, "push constants beyond the guaranteed minimum");
 
 // Must match the push-constant block in shaders/v4_turn.comp (pushed over PC's range of the synth pipeline layout).
+// view: bit 0 = DebugView::Held, bit 1 = no v4_sure in this estimate, the mask byte alone is sure.
 struct TurnPC { int32_t W, H, gw, gh, cell, off, view; float f, dx, dy; };
 static_assert(sizeof(TurnPC) <= sizeof(PC), "TurnPC is pushed over PC's range");
 
@@ -983,6 +984,7 @@ struct Interpolator::Impl {
     uint32_t xSerial = 0;   // estimates recorded with the turn active
     void xfitRecord(VkCommandBuffer cb);
     bool estTurn = false;   // the latest estimate recorded the turn's passes
+    bool estSure = false;   // ... v4_sure among them
     bool motionSized(MotionGroup& g);
     void motionFree(MotionGroup& g);
     // motion blur (recordSynthBlur): own push-constant layout over the same set layout, 3 pipelines (per motion version, in
@@ -2339,7 +2341,7 @@ bool Interpolator::readCameraFit(CameraFit& out, uint32_t after) {
         if (!s || (int32_t)(s - after) <= 0 || (best && (int32_t)(s - best) >= 0)) continue;   // (0 = being rewritten / never written)
         uint32_t c[Impl::kXWords];
         for (uint32_t i = 0; i < Impl::kXWords; i++) c[i] = m->xfitMap[k * Impl::kXWords + i];
-        if (c[0] != s) continue;   // (rewritten while read)
+        if (c[0] != s || m->xfitMap[k * Impl::kXWords] != s) continue;   // (rewritten while read)
         best = s;
         for (uint32_t i = 0; i < Impl::kXWords; i++) w[i] = c[i];
     }
@@ -3465,6 +3467,7 @@ bool Interpolator::recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr) {
     VkDescriptorSet set = I.takeSet(Impl::R_EST, estP, estC, Frame(), false, estMasks);
     I.haveEst = true;
     I.estTurn = I.turnActive();
+    I.estSure = um && I.estTurn;
     I.estPrev = prev.view;
     I.estCurr = curr.view;
     I.estUi = ui;
@@ -4038,7 +4041,7 @@ bool Interpolator::Impl::v3Synth(VkCommandBuffer cb, Frame srcP, Frame srcC, Fra
         const V3Layout V = v3Layout(W, H, set.flowScale);
         const int c = std::max(1, (std::max(V.fw, V.fh) + 79) / 80);
         const TurnPC tp{(int)W, (int)H, (V.fw + c - 1) / c, (V.fh + c - 1) / c, c * (int)set.flowScale, (int)v4Layout(W, H, set.flowScale).turn,
-                        set.debugView == DebugView::Held, set.mouseFocal * (float)H, turn.x, turn.y};
+                        (set.debugView == DebugView::Held ? 1 : 0) | (estSure ? 0 : 2), set.mouseFocal * (float)H, turn.x, turn.y};
         CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set_, 0, nullptr);
         CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipes[P_V4_TURN]);
         CmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(TurnPC), &tp);
