@@ -651,7 +651,7 @@ struct UiPC {
 static_assert(sizeof(UiPC) <= 128, "push constants beyond the guaranteed minimum");
 
 // Must match the push-constant block in shaders/v4_turn.comp (pushed over PC's range of the synth pipeline layout).
-// view: bit 0 = DebugView::Held, bit 1 = no v4_sure in this estimate, the mask byte alone is sure.
+// view: bit 0 = DebugView::Held.
 struct TurnPC { int32_t W, H, gw, gh, cell, off, view; float f, dx, dy; };
 static_assert(sizeof(TurnPC) <= sizeof(PC), "TurnPC is pushed over PC's range");
 
@@ -984,7 +984,6 @@ struct Interpolator::Impl {
     uint32_t xSerial = 0;   // estimates recorded with the turn active
     void xfitRecord(VkCommandBuffer cb);
     bool estTurn = false;   // the latest estimate recorded the turn's passes
-    bool estSure = false;   // ... v4_sure among them
     bool motionSized(MotionGroup& g);
     void motionFree(MotionGroup& g);
     // motion blur (recordSynthBlur): own push-constant layout over the same set layout, 3 pipelines (per motion version, in
@@ -2882,9 +2881,10 @@ void recordV2Estimate(Rec& r, const std::vector<Level>& lv) {
     t.stamp("v2 pixel field");
 }
 // MotionVersion::V4's estimate after luma and CrosshairV2's luma fill (shared with V3): exactly gpu/V4.md section 1's order, `|` there = cbar() here. um = curr's
-// UI entry when its pasted UI leaves the estimate (v4_ui; the set then holds the pair's masks), else null.
+// UI entry when its pasted UI leaves the estimate (v4_ui), else null; sure = curr's entry when the turn marks its sure UI pixels (v4_sure), else null. With
+// either, the set holds the pair's masks.
 // V3's own passes get V3's push block as V3 records them; V4's get pc.n = T. setDebugV4's bits swap V3's passes in.
-void recordV4Estimate(Rec& r, const UiEntry* um) {
+void recordV4Estimate(Rec& r, const UiEntry* um, const UiEntry* sure) {
     Interpolator::Impl& I = r.I;
     const V3Layout V = v3Layout(I.W, I.H, I.set.flowScale);
     const V4Layout L = v4Layout(I.W, I.H, I.set.flowScale);
@@ -2981,7 +2981,7 @@ void recordV4Estimate(Rec& r, const UiEntry* um) {
         t.t0 = I.set.mouseFocal * (float)I.H;   // v4_turnfit: f, full-res px
         r.runV3(P_V4_HOLD, t, divUp(t.gw, 8), divUp(t.gh, 8));
         r.runV3(P_V4_TURNFIT, t, 1, 1);
-        if (um) r.runV3(P_V4_SURE, t, divUp(std::min((um->wr.w + 3) / 4, 128), 8), divUp(std::min(um->wr.h, 512), 8));
+        if (sure) r.runV3(P_V4_SURE, t, divUp(std::min((sure->wr.w + 3) / 4, 128), 8), divUp(std::min(sure->wr.h, 512), 8));
     }
     r.cbar();
     r.stamp("decide");
@@ -3458,16 +3458,20 @@ bool Interpolator::recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr) {
     }
     // V4: the pasted UI of a CrosshairV2 pair leaves the estimate (shaders/v4_ui.comp; setDebugV4 bit 4: it stays). Not with a work rectangle higher than
     // half the frame: while the camera stands still most of the picture's texture counts as UI there.
-    const UiEntry* um = nullptr;
+    // Settings::mouseTurn: v4_sure reads the masks of every such pair, whatever v4_ui does.
+    const UiEntry *um = nullptr, *sure = nullptr;
     RejPair estMasks;
-    if (I.mv4() && ui && !(I.v4Off & 16)) {
+    if (I.mv4() && ui) {
         const UiEntry &a = I.uiE[ep], &c = I.uiE[ec];
-        if (a.v2 && c.v2 && a.hasBox && c.hasBox && 2 * c.wr.h <= (int)I.H) { um = &c; estMasks = {a.box.b, c.box.b}; }
+        if (a.v2 && c.v2 && a.hasBox && c.hasBox) {
+            if (!(I.v4Off & 16) && 2 * c.wr.h <= (int)I.H) um = &c;
+            if (I.turnActive()) sure = &c;
+            if (um || sure) estMasks = {a.box.b, c.box.b};
+        }
     }
     VkDescriptorSet set = I.takeSet(Impl::R_EST, estP, estC, Frame(), false, estMasks);
     I.haveEst = true;
     I.estTurn = I.turnActive();
-    I.estSure = um && I.estTurn;
     I.estPrev = prev.view;
     I.estCurr = curr.view;
     I.estUi = ui;
@@ -3516,7 +3520,7 @@ bool Interpolator::recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr) {
         r.stamp("ui_fill");
     }
     if (I.mv4()) {
-        recordV4Estimate(r, um);
+        recordV4Estimate(r, um, sure);
         return true;
     }
     if (I.mv3()) {
@@ -4041,7 +4045,7 @@ bool Interpolator::Impl::v3Synth(VkCommandBuffer cb, Frame srcP, Frame srcC, Fra
         const V3Layout V = v3Layout(W, H, set.flowScale);
         const int c = std::max(1, (std::max(V.fw, V.fh) + 79) / 80);
         const TurnPC tp{(int)W, (int)H, (V.fw + c - 1) / c, (V.fh + c - 1) / c, c * (int)set.flowScale, (int)v4Layout(W, H, set.flowScale).turn,
-                        (set.debugView == DebugView::Held ? 1 : 0) | (estSure ? 0 : 2), set.mouseFocal * (float)H, turn.x, turn.y};
+                        set.debugView == DebugView::Held ? 1 : 0, set.mouseFocal * (float)H, turn.x, turn.y};
         CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set_, 0, nullptr);
         CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipes[P_V4_TURN]);
         CmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(TurnPC), &tp);
