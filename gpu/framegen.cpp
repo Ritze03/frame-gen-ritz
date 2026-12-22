@@ -92,6 +92,10 @@
 #include "v4_edge_spv.h"
 #include "v4_keep_spv.h"
 #include "v4_ui_spv.h"
+#include "v4_hold_spv.h"   // the mouse turn (Settings::mouseTurn); v4_turn writes colour: a variant per RGB format
+#include "v4_turnfit_spv.h"
+#include "v4_sure_spv.h"
+#include "v4_turn_spv.h"
 #include "v3_occl_4_spv.h"
 #include "v3_fill_4_spv.h"
 #include "v3_project_4_spv.h"
@@ -158,6 +162,10 @@
 #if __has_include("v3_synth_4_rgb10_spv.h")
 #define FG_HAVE_V4_RGB10 1
 #include "v3_synth_4_rgb10_spv.h"
+#if __has_include("v4_turn_rgb10_spv.h")
+#define FG_HAVE_V4T_RGB10 1
+#include "v4_turn_rgb10_spv.h"   // (without it the mouse turn is inactive in this format)
+#endif
 #endif
 #if __has_include("v3_synth_4b_rgb10_spv.h")
 #define FG_HAVE_V4B_RGB10 1
@@ -203,6 +211,10 @@
 #if __has_include("v3_synth_4_f16_spv.h")
 #define FG_HAVE_V4_F16 1
 #include "v3_synth_4_f16_spv.h"
+#if __has_include("v4_turn_f16_spv.h")
+#define FG_HAVE_V4T_F16 1
+#include "v4_turn_f16_spv.h"   // (without it the mouse turn is inactive in this format)
+#endif
 #endif
 #endif
 // nv12: all its variant headers are generated together (gpu/meson.build `formats` option), so one probe stands for the set.
@@ -337,6 +349,7 @@ struct Spv { const uint32_t* code = nullptr; size_t size = 0; };
 // The format-specific shaders of one Format (the others - motion estimate - are the same for every format).
 struct ColourSpv { Spv luma, error, resolve, fallback, uiDetect, uiBoxUpdate, uiInpaint, uiPatch, blurError, blurResolve, uiInpaintC, uiPatchC, uiV2Update, uiV2Fill,
     v2Morph, v2MorphS, v2QMorph, v2QMorphS, mlDup, mlGuard, v3Synth, v3Planes, v3SynthL, v3SynthB, v4Synth, v4SynthB,
+    v4Turn,
     dbgMotion, dbgMotionV2, dbgMotionV3, dbgUi; };   // (Settings::debugView: the motion tint of V1 / Learned, V2, V3 and the UI views; empty = this build has none)
 #define COLOUR_SET(f) ColourSpv{SPV(luma##f), SPV(error##f), SPV(resolve##f), SPV(fallback##f), SPV(ui_detect##f), \
     SPV(ui_box_update##f), SPV(ui_inpaint##f), SPV(ui_patch##f), SPV(blur_error##f), SPV(blur_resolve##f), Spv{}, Spv{}, \
@@ -352,6 +365,7 @@ bool colourSpv(Format f, ColourSpv& c) {
     case Format::Rgba8:
         c = COLOUR_SET(); V2_SET(c, ); V3_SET(c, ); c.v3SynthB = SPV(v3_synth_b);   // (v3Blend: Rgba8 / Bgra8 and Rgb10; the other formats keep it empty = the rule)
         V4_SET(c, ); c.v4SynthB = SPV(v3_synth_4b);
+        c.v4Turn = SPV(v4_turn);
 #ifdef FG_HAVE_DBG
         DBG_SET(c, );
 #endif
@@ -376,6 +390,9 @@ bool colourSpv(Format f, ColourSpv& c) {
 #ifdef FG_HAVE_V4_RGB10
         V4_SET(c, _rgb10);
 #endif
+#ifdef FG_HAVE_V4T_RGB10
+        c.v4Turn = SPV(v4_turn_rgb10);
+#endif
 #ifdef FG_HAVE_V4B_RGB10
         c.v4SynthB = SPV(v3_synth_4b_rgb10);
 #endif
@@ -399,6 +416,9 @@ bool colourSpv(Format f, ColourSpv& c) {
 #endif
 #ifdef FG_HAVE_V4_F16
         V4_SET(c, _f16);
+#endif
+#ifdef FG_HAVE_V4T_F16
+        c.v4Turn = SPV(v4_turn_f16);
 #endif
 #ifdef FG_HAVE_DBG_F16
         DBG_SET(c, _f16);
@@ -488,7 +508,7 @@ VkFormat cleanFormatC(Format f) { return f == Format::P010 ? VK_FORMAT_R16G16_UN
     X(DestroyQueryPool) X(GetQueryPoolResults) X(CmdBindPipeline) X(CmdBindDescriptorSets) \
     X(CmdPushConstants) X(CmdDispatch) X(CmdPipelineBarrier) X(CmdFillBuffer) X(CmdResetQueryPool) \
     X(CmdWriteTimestamp) X(CreateImage) X(DestroyImage) X(GetImageMemoryRequirements) X(BindImageMemory) \
-    X(CreateImageView) X(DestroyImageView) X(CmdCopyBuffer) X(CmdUpdateBuffer)
+    X(CreateImageView) X(DestroyImageView) X(CmdCopyBuffer) X(CmdUpdateBuffer) X(MapMemory)
 
 // Must match the push-constant block in shaders/motion_v1.glsl.
 struct PC {
@@ -630,6 +650,11 @@ struct UiPC {
 };
 static_assert(sizeof(UiPC) <= 128, "push constants beyond the guaranteed minimum");
 
+// Must match the push-constant block in shaders/v4_turn.comp (pushed over PC's range of the synth pipeline layout).
+// view: bit 0 = DebugView::Held, bit 1 = no v4_sure in this estimate, the mask byte alone is sure.
+struct TurnPC { int32_t W, H, gw, gh, cell, off, view; float f, dx, dy; };
+static_assert(sizeof(TurnPC) <= sizeof(PC), "TurnPC is pushed over PC's range");
+
 // Must match the push-constant block in shaders/debug_motion.comp (Settings::debugView = Motion; pushed over PC's range of the synth pipeline layout).
 struct DbgPC {
     int32_t W, H, fw, fh, fscale, pf, bw, bh, quality, fdOff, gOff, nInt;
@@ -689,6 +714,7 @@ enum Pipe { P_LUMA, P_DOWN, P_MEDHIST, P_MEDHIST_WIDE, P_SEARCH, P_SEARCH_WIDE, 
             P_V4_PYR, P_V4_CODE, P_V4_CHECK, P_V4_COARSE, P_V4_SEARCH, P_V4_COARSE_TOP, P_V4_SEARCH_1,   // (the last two: v4_coarse with TOP = 1, v4_search with R = 1)
             P_V4_TREE, P_V4_CAM, P_V4_EDGE, P_V4_OCCL, P_V4_FILL, P_V4_KEEP, P_V4_PROJECT, P_V4_SYNTH, P_V4_SYNTH_B,
             P_V4_UI,   // (CrosshairV2: the pasted UI out of V4's estimate, v4_ui.comp)
+            P_V4_HOLD, P_V4_TURNFIT, P_V4_SURE, P_V4_TURN,   // (Settings::mouseTurn: created the first time it is on, turnEnsure)
             P_COUNT };
 // The match and conv pipelines exist per activation storage (half: Settings::learnedHalf, specialization constant ML_HALF); convs per
 // shape (0 = first, 14 -> w; 1 = hidden, w -> w; 2 = last, w -> 2) and, but the last, whole or split (one output group per
@@ -852,8 +878,9 @@ static V3Layout v3Layout(uint32_t W, uint32_t H, uint32_t flowScale) {
 struct V4Layout {
     int T = 1;
     int w[16]{}, h[16]{}, gw[16]{}, gh[16]{};   // index = level (1 .. T): size and 4x4 block grid
-    uint64_t words = 0;
+    uint64_t words = 0, turn = 0;   // turn: the mouse turn's region at the end (shaders/v4_turn.glsl TN_*; v4_common.glsl does not know it)
 };
+static const uint64_t kTurnWords = 84752;
 static V4Layout v4Layout(uint32_t W, uint32_t H, uint32_t flowScale) {
     V4Layout L;
     const int fw = rintHalfEven(W * (1.0 / flowScale)), fh = rintHalfEven(H * (1.0 / flowScale));
@@ -869,7 +896,8 @@ static V4Layout v4Layout(uint32_t W, uint32_t H, uint32_t flowScale) {
     uint64_t Qn = 0;   // the tree's areas of the classes 1 .. 3 over level 1's block grid
     for (int k = 1; k <= 3; k++) Qn += (uint64_t)((L.gw[1] + (1 << k) - 1) >> k) * ((L.gh[1] + (1 << k) - 1) >> k);
     // state, ellipses 2 N, memory 4 N, raw and codes 4 Qt, block records and results 40 Qb, tree areas 48 Qn, the kept luma of level T, the tree at level 1's block centres
-    L.words = 64 + 6 * (uint64_t)fw * fh + 4 * Qt + 40 * Qb + 48 * Qn + (uint64_t)L.w[L.T] * L.h[L.T] + 20 * (uint64_t)L.gw[1] * L.gh[1];
+    L.turn = 64 + 6 * (uint64_t)fw * fh + 4 * Qt + 40 * Qb + 48 * Qn + (uint64_t)L.w[L.T] * L.h[L.T] + 20 * (uint64_t)L.gw[1] * L.gh[1];
+    L.words = L.turn + kTurnWords;
     return L;
 }
 
@@ -944,6 +972,19 @@ struct Interpolator::Impl {
     bool guardEnsure();   // Settings::v3Guard: V2's estimate pipelines + buffers in V3's group
     uint32_t v4Off = 0;   // setDebugV4's bits
     bool v4Ensure();      // ... and the V3 pipelines they need, in V4's group
+    // Settings::mouseTurn: the 4 pipelines in V4's group, the full-resolution image the synthesis writes before the turn (with the size-dependent resources), and
+    // the camera-fit readback: a ring of kXSlots slots of kXWords words (serial, valid, shift x, y, agree, spare) in host-visible, coherent, mapped memory
+    bool turnEnsure();
+    bool turnActive() const;
+    void turnFreeImage();
+    VkImage turnImg = VK_NULL_HANDLE; VkDeviceMemory turnMem = VK_NULL_HANDLE; VkImageView turnView = VK_NULL_HANDLE;
+    static constexpr uint32_t kXSlots = 4, kXWords = 8;
+    UiBuf xfit;
+    volatile uint32_t* xfitMap = nullptr;
+    uint32_t xSerial = 0;   // estimates recorded with the turn active
+    void xfitRecord(VkCommandBuffer cb);
+    bool estTurn = false;   // the latest estimate recorded the turn's passes
+    bool estSure = false;   // ... v4_sure among them
     bool motionSized(MotionGroup& g);
     void motionFree(MotionGroup& g);
     // motion blur (recordSynthBlur): own push-constant layout over the same set layout, 3 pipelines (per motion version, in
@@ -1003,7 +1044,7 @@ struct Interpolator::Impl {
     void v3Reset(VkCommandBuffer cb);
     // dumpCount > 0 (recordDebugV3Weights): the synth also writes the weight stage's records of every dumpStride-th pixel, dumpCount of them, into the
     // T-field slots after the interior ones (grown to hold them)
-    bool v3Synth(VkCommandBuffer cb, Frame srcP, Frame srcC, Frame curr, Frame out, float t0, float t1, int n, bool gauss, uint32_t dumpStride = 0, uint32_t dumpCount = 0);
+    bool v3Synth(VkCommandBuffer cb, Frame srcP, Frame srcC, Frame curr, Frame out, float t0, float t1, int n, bool gauss, uint32_t dumpStride = 0, uint32_t dumpCount = 0, Turn turn = {});
 
     // size dependent
     uint32_t W = 0, H = 0;
@@ -1143,7 +1184,7 @@ bool Interpolator::Impl::createSizeDependent() {
     // the motion versions' own buffers (of every version created so far, so a switch back needs no allocation)
     for (MotionGroup& g : mo)
         if (g.live && !motionSized(g)) return false;
-    return true;
+    return turnEnsure();
 }
 
 void Interpolator::Impl::destroySizeDependent() {
@@ -1153,6 +1194,7 @@ void Interpolator::Impl::destroySizeDependent() {
         buf[i] = VK_NULL_HANDLE; mem[i] = VK_NULL_HANDLE;
     }
     uiDestroy();
+    turnFreeImage();
     for (MotionGroup& g : mo) {
         for (UiBuf& b : g.bufs) freeBuf(b);
         g.bufs.clear();
@@ -1397,8 +1439,7 @@ void Interpolator::Impl::uiDestroy() {
     freeBuf(uiBoxState);
     freeBuf(uiCellState);
     for (UiBuf& b : uiGrave) freeBuf(b);
-    uiGrave.clear();
-    uiPendingInit.clear();
+    uiGrave.clear();   // (uiPendingInit: every entry took its own images out; the mouse turn's image may be in it)
     uiImgs = uiWsRes = false;
     uiBoxHist = uiCellHist = false;
     uiLast = -1;
@@ -1818,7 +1859,8 @@ bool Interpolator::validate(const Settings& s) {
            s.searchRadius >= 1 && s.searchRadius <= 12 && s.searchRadiusTop >= 1 && s.searchRadiusTop <= 12 &&
            (s.flowScale == 1 || s.flowScale == 2 || s.flowScale == 4) && s.pyramidMinSide >= 16 && s.pyramidMinSide <= 256 &&
            (uint32_t)s.uiProtection <= (uint32_t)UiProtection::CrosshairV2 && (uint32_t)s.motionVersion <= (uint32_t)MotionVersion::V4 &&
-           (uint32_t)s.v2Mode <= (uint32_t)V2Mode::Performance && (uint32_t)s.v3Guard <= (uint32_t)V3Guard::V2Motion && s.v3Blend <= kV3BlendMax && s.v3Motion <= kV3MotionMax && (uint32_t)s.debugView <= (uint32_t)DebugView::UiClean && s.learnedNet == LearnedNet::E2v5 &&
+           (uint32_t)s.v2Mode <= (uint32_t)V2Mode::Performance && (uint32_t)s.v3Guard <= (uint32_t)V3Guard::V2Motion && s.v3Blend <= kV3BlendMax && s.v3Motion <= kV3MotionMax && (uint32_t)s.debugView <= (uint32_t)DebugView::Held && s.learnedNet == LearnedNet::E2v5 &&
+           in(s.mouseFocal, 0.1f, 10.0f) &&
            in(s.v3Smear, 0.0f, 1.0f) && in(s.v3OcclSoft, 0.25f, 4.0f) && in(s.v3Unsure, 0.25f, 4.0f) && in(s.v3SceneCut, 0.0f, 4.0f) &&
            s.blurSamples <= kBlurMaxSamples && (uint32_t)s.blurWeights <= (uint32_t)BlurWeights::Gaussian &&
            in(s.uiCrosshairArea, 0.0f, 1.0f) && s.uiCrosshairArea > 0.0f &&
@@ -1843,7 +1885,7 @@ const char* Interpolator::settingsError(const Settings& s) const {
     if (const char* e = settingsError(s, m ? m->fmt : Format::Rgba8)) return e;
     if (m && s.motionVersion == MotionVersion::V2 && m->v2Why) return m->v2Why;
     if (m && s.motionVersion == MotionVersion::V3 && s.v3Guard != V3Guard::Off && m->v2Why) return m->v2Why;   // (the guard runs V2's estimate: the same device requirement)
-    if (m && s.debugView != DebugView::Off && !m->yuv && !(m->cs.dbgMotion.code && m->cs.dbgMotionV2.code && m->cs.dbgMotionV3.code && m->cs.dbgUi.code)) return kDbgNotBuilt;
+    if (m && s.debugView != DebugView::Off && s.debugView != DebugView::Held && !m->yuv && !(m->cs.dbgMotion.code && m->cs.dbgMotionV2.code && m->cs.dbgMotionV3.code && m->cs.dbgUi.code)) return kDbgNotBuilt;
     if (m && s.motionVersion == MotionVersion::V2 && !m->cs.v2Morph.code) return kV2NotBuilt;
     if (m && s.motionVersion == MotionVersion::Learned && !m->cs.mlDup.code) return kMlNotBuilt;
     if (m && s.motionVersion == MotionVersion::V3 && (!m->cs.v3Synth.code || !m->cs.v3Planes.code)) return kV3NotBuilt;
@@ -1915,7 +1957,7 @@ bool Interpolator::Impl::motionEnsure() {
     if (g.live) {
         if (mv3() && set.v3Motion != 0 && !v35Ensure()) return false;
         if (mv3() && set.v3Guard != V3Guard::Off && !guardEnsure()) return false;   // (Settings::v3Guard turned on: V2's estimate passes and buffers)
-        if (mv4() && !v4Ensure()) return false;
+        if (mv4() && (!v4Ensure() || !turnEnsure())) return false;
         return !W || !mlearned() || mlSized();   // (Learned: float32 activations after half ones grow the activation buffer)
     }
     // V1: the motion estimate is the same code for every format; the four colour passes of the estimate/synth set are the format's,
@@ -2050,7 +2092,7 @@ bool Interpolator::Impl::motionEnsure() {
     g.live = true;
     if (mv3() && set.v3Motion != 0 && !v35Ensure()) { motionFree(g); return false; }
     if (mv3() && set.v3Guard != V3Guard::Off && !guardEnsure()) { motionFree(g); return false; }
-    if (mv4() && !v4Ensure()) { motionFree(g); return false; }
+    if (mv4() && (!v4Ensure() || !turnEnsure())) { motionFree(g); return false; }
     return true;
 }
 
@@ -2073,6 +2115,85 @@ bool Interpolator::Impl::v4Ensure() {
     for (const auto& e : list)
         if ((v4Off & e.bit) && !g.pipes[e.p] && (e.sp.code || e.p != P_V3_SYNTH_B) && !makePipe(e.sp, layout, g.pipes[e.p], e.sc)) return false;
     return true;
+}
+
+// Settings::mouseTurn with V4 and an RGB format (its group live): what is missing of the turn's pipelines, the readback ring and, while a size is held, the image.
+// Nothing otherwise. False: a creation failed (the caller refuses the settings).
+bool Interpolator::Impl::turnEnsure() {
+    if (!mv4() || !set.mouseTurn || yuv || !cs.v4Turn.code) return true;
+    MotionGroup& g = mo[(int)MotionVersion::V4];
+    const struct { Pipe p; Spv sp; const VkSpecializationInfo* sc; } list[] = {
+        {P_V4_HOLD, SPV(v4_hold), nullptr}, {P_V4_TURNFIT, SPV(v4_turnfit), nullptr}, {P_V4_SURE, SPV(v4_sure), nullptr}, {P_V4_TURN, cs.v4Turn, spec}};
+    for (const auto& e : list)
+        if (!g.pipes[e.p] && !makePipe(e.sp, layout, g.pipes[e.p], e.sc)) return false;
+    if (!xfitMap) {
+        VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bci.size = kXSlots * kXWords * 4;
+        bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if (CreateBuffer(info.device, &bci, nullptr, &xfit.b) != VK_SUCCESS) { xfit.b = VK_NULL_HANDLE; return false; }
+        VkMemoryRequirements req;
+        GetBufferMemoryRequirements(info.device, xfit.b, &req);
+        uint32_t type = UINT32_MAX;
+        const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        for (uint32_t t = 0; t < memProps.memoryTypeCount && type == UINT32_MAX; t++)
+            if ((req.memoryTypeBits & (1u << t)) && (memProps.memoryTypes[t].propertyFlags & want) == want) type = t;
+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        mai.allocationSize = req.size;
+        mai.memoryTypeIndex = type;
+        void* ptr = nullptr;
+        if (type == UINT32_MAX || AllocateMemory(info.device, &mai, nullptr, &xfit.m) != VK_SUCCESS || BindBufferMemory(info.device, xfit.b, xfit.m, 0) != VK_SUCCESS ||
+            MapMemory(info.device, xfit.m, 0, VK_WHOLE_SIZE, 0, &ptr) != VK_SUCCESS || !ptr) {
+            freeBuf(xfit);
+            return false;
+        }
+        xfit.size = bci.size;
+        xfitMap = (volatile uint32_t*)ptr;
+        for (uint32_t i = 0; i < kXSlots * kXWords; i++) xfitMap[i] = 0;
+    }
+    if (!W || turnView) return true;
+    if (allocImage(cleanFmt, W, H, turnImg, turnMem, turnView)) return true;
+    turnFreeImage();
+    return false;
+}
+
+bool Interpolator::Impl::turnActive() const {
+    const MotionGroup& g = mo[(int)MotionVersion::V4];
+    return mv4() && set.mouseTurn && !yuv && turnView && xfitMap && !g.bufs.empty() && g.pipes[P_V4_HOLD] && g.pipes[P_V4_TURNFIT] && g.pipes[P_V4_SURE] && g.pipes[P_V4_TURN];
+}
+
+void Interpolator::Impl::turnFreeImage() {
+    if (turnView) DestroyImageView(info.device, turnView, nullptr);
+    if (turnImg) {
+        uiPendingInit.erase(std::remove(uiPendingInit.begin(), uiPendingInit.end(), turnImg), uiPendingInit.end());
+        DestroyImage(info.device, turnImg, nullptr);
+    }
+    if (turnMem) FreeMemory(info.device, turnMem, nullptr);
+    turnImg = VK_NULL_HANDLE; turnMem = VK_NULL_HANDLE; turnView = VK_NULL_HANDLE;
+}
+
+// At the end of an estimate with the turn active: the pair's 4 fit words into the next slot of the readback ring, then its serial (the slot's own serial is zeroed
+// first, so a reader never takes a slot that is being rewritten). Every step is a transfer with a barrier in between; the last one makes it host-readable.
+void Interpolator::Impl::xfitRecord(VkCommandBuffer cb) {
+    const MotionGroup& g = mo[(int)MotionVersion::V4];
+    if (++xSerial == 0) ++xSerial;   // (0 marks an empty slot)
+    const uint32_t serial = xSerial;
+    const VkDeviceSize slot = (VkDeviceSize)((serial - 1) % kXSlots) * kXWords * 4;
+    const uint32_t zero = 0;
+    auto bar = [&](VkPipelineStageFlags s, VkAccessFlags sa, VkPipelineStageFlags d, VkAccessFlags da) {
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, sa, da};
+        CmdPipelineBarrier(cb, s, d, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    };
+    const VkAccessFlags tw = VK_ACCESS_TRANSFER_WRITE_BIT;
+    bar(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | tw);
+    CmdUpdateBuffer(cb, xfit.b, slot, 4, &zero);
+    bar(VK_PIPELINE_STAGE_TRANSFER_BIT, tw, VK_PIPELINE_STAGE_TRANSFER_BIT, tw);
+    const VkBufferCopy c{v4Layout(W, H, set.flowScale).turn * 4, slot + 4, 16};
+    CmdCopyBuffer(cb, g.bufs[V4B_STATE].b, xfit.b, 1, &c);
+    bar(VK_PIPELINE_STAGE_TRANSFER_BIT, tw, VK_PIPELINE_STAGE_TRANSFER_BIT, tw);
+    CmdUpdateBuffer(cb, xfit.b, slot, 4, &serial);
+    // the next record's passes and fills must not overtake the read of the state buffer, and the host reads the slot once the submission has completed
+    bar(VK_PIPELINE_STAGE_TRANSFER_BIT, tw, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | tw | VK_ACCESS_HOST_READ_BIT);
 }
 
 // Settings::v3Guard on (V3 selected, its group live): the pipelines of V2's estimate (V1's pyramid pass, V2's median histograms and searches, the re-pick,
@@ -2101,7 +2222,7 @@ bool Interpolator::Impl::motionSized(MotionGroup& g) {
             g.bufs.resize(v4 ? (size_t)V4B_COUNT : (size_t)V3B_COUNT);
             if (allocBuf(g.bufs[V3B_PYR], V.pyrBytes(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT) && allocBuf(g.bufs[V3B_AUX], V.auxBytes(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT) &&
                 allocBuf(g.bufs[V3B_FLOW], V.flowBytes(1), VK_BUFFER_USAGE_TRANSFER_SRC_BIT) &&
-                (!v4 || allocBuf(g.bufs[V4B_STATE], v4Layout(W, H, set.flowScale).words * 4))) {
+                (!v4 || allocBuf(g.bufs[V4B_STATE], v4Layout(W, H, set.flowScale).words * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT))) {   // (SRC: xfitRecord)
                 g.v3Fresh = true;
                 g.v3Ns = 1;
             } else {
@@ -2189,6 +2310,7 @@ void Interpolator::Impl::motionFree(MotionGroup& g) {
         mlGrave.clear();
         mlActBytes = 0;
     }
+    if (&g == &mo[(int)MotionVersion::V4]) turnFreeImage();
     g = MotionGroup{};
 }
 
@@ -2207,6 +2329,29 @@ bool Interpolator::v3MotionActive() const {
     return m && m->mv3() && m->set.v3Motion != 0 && m->mo[(int)MotionVersion::V3].pipes[P_V35_REG] != VK_NULL_HANDLE;
 }
 
+bool Interpolator::mouseTurnActive() const { return m && m->turnActive(); }
+
+uint32_t Interpolator::lastEstimateSerial() const { return m ? m->xSerial : 0; }
+
+bool Interpolator::readCameraFit(CameraFit& out, uint32_t after) {
+    if (!m || !m->turnActive()) return false;
+    uint32_t best = 0, w[Impl::kXWords]{};
+    for (uint32_t k = 0; k < Impl::kXSlots; k++) {
+        const uint32_t s = m->xfitMap[k * Impl::kXWords];
+        if (!s || (int32_t)(s - after) <= 0 || (best && (int32_t)(s - best) >= 0)) continue;   // (0 = being rewritten / never written)
+        uint32_t c[Impl::kXWords];
+        for (uint32_t i = 0; i < Impl::kXWords; i++) c[i] = m->xfitMap[k * Impl::kXWords + i];
+        if (c[0] != s || m->xfitMap[k * Impl::kXWords] != s) continue;   // (rewritten while read)
+        best = s;
+        for (uint32_t i = 0; i < Impl::kXWords; i++) w[i] = c[i];
+    }
+    if (!best) return false;
+    memcpy(out.shiftPx, &w[2], 8);
+    out.valid = w[1] != 0u;
+    out.serial = best;
+    return true;
+}
+
 Settings Interpolator::settings() const {
     return m ? m->set : Settings{};
 }
@@ -2214,7 +2359,7 @@ Settings Interpolator::settings() const {
 void Interpolator::destroy() {
     if (!m) return;
     VkDevice d = m->info.device;
-    if (m->DestroyBuffer) { m->destroySizeDependent(); m->freeBuf(m->rejNone); }
+    if (m->DestroyBuffer) { m->destroySizeDependent(); m->freeBuf(m->rejNone); m->freeBuf(m->xfit); }
     if (m->qpool) m->DestroyQueryPool(d, m->qpool, nullptr);
     if (m->pool) m->DestroyDescriptorPool(d, m->pool, nullptr);
     if (m->DestroyPipeline) for (MotionGroup& g : m->mo) m->motionFree(g);
@@ -2826,8 +2971,28 @@ void recordV4Estimate(Rec& r, const UiEntry* um) {
     r.runV3(P_V3_ENCLOSE, v3, divUp(divUp(V.fw, 8) * divUp(V.fh, 8), 64), 1);   // (enclose, decide and keep write disjoint words)
     r.runV3(P_V3_DECIDE, v3, 1, 1);
     r.runV3(P_V4_KEEP, v, divUp(V.fw, 8), divUp(V.fh, 8));
+    // Settings::mouseTurn (beside them: these read FF, K_CUR and the memory slot v4_keep does not write, and write only the turn's region): what stands still
+    // (v4_hold, 3 steps), the pair's fit for the host, and the sure UI pixels
+    const bool turn = I.turnActive();
+    V3PC t = v3;
+    if (turn) {
+        const int c = std::max(1, (std::max(V.fw, V.fh) + 79) / 80);
+        t.lw = (int)L.turn; t.lvl = c; t.gw = (V.fw + c - 1) / c; t.gh = (V.fh + c - 1) / c;
+        t.t0 = I.set.mouseFocal * (float)I.H;   // v4_turnfit: f, full-res px
+        r.runV3(P_V4_HOLD, t, divUp(t.gw, 8), divUp(t.gh, 8));
+        r.runV3(P_V4_TURNFIT, t, 1, 1);
+        if (um) r.runV3(P_V4_SURE, t, divUp(std::min((um->wr.w + 3) / 4, 128), 8), divUp(std::min(um->wr.h, 512), 8));
+    }
     r.cbar();
     r.stamp("decide");
+    if (turn) {
+        for (t.iter = 1; t.iter <= 2; t.iter++) {
+            r.runV3(P_V4_HOLD, t, divUp(t.gw, 8), divUp(t.gh, 8));
+            r.cbar();
+        }
+        r.stamp("hold");
+        I.xfitRecord(r.cb);
+    }
 }
 }  // namespace
 
@@ -3132,7 +3297,7 @@ void Interpolator::Impl::uiRecordPatch(VkCommandBuffer cb, Frame curr, Frame out
 // Creates the pipelines the selected view needs (the motion tint of the selected motion version, or the UI pass), the first time they are needed; they stay until destroy().
 // Nothing for Off and for the YUV formats (no view is drawn). False: this build lacks the variant, or the pipeline creation failed.
 bool Interpolator::Impl::dbgEnsure() {
-    if (!dbgOn()) return true;
+    if (!dbgOn() || set.debugView == DebugView::Held) return true;   // (Held is drawn by v4_turn)
     DbgPipe p = D_UI;
     Spv sp = cs.dbgUi;
     VkPipelineLayout lay = uiLayout;
@@ -3156,7 +3321,7 @@ void uiDispatchP(Interpolator::Impl& I, VkCommandBuffer cb, VkPipeline pipe, VkD
 }  // namespace
 
 void Interpolator::Impl::debugDraw(VkCommandBuffer cb, VkDescriptorSet synth, Frame curr, Frame out, int pf, int nInt) {
-    if (!dbgOn() || nInt <= 0) return;
+    if (!dbgOn() || nInt <= 0 || set.debugView == DebugView::Held) return;
     Rec r(*this, cb);
     if (set.debugView == DebugView::Motion) {
         const VkPipeline pipe = dbgPipes[mv2() ? D_MOTION_V2 : v3Like() ? D_MOTION_V3 : D_MOTION];
@@ -3301,6 +3466,8 @@ bool Interpolator::recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr) {
     }
     VkDescriptorSet set = I.takeSet(Impl::R_EST, estP, estC, Frame(), false, estMasks);
     I.haveEst = true;
+    I.estTurn = I.turnActive();
+    I.estSure = um && I.estTurn;
     I.estPrev = prev.view;
     I.estCurr = curr.view;
     I.estUi = ui;
@@ -3807,7 +3974,11 @@ void Interpolator::Impl::v3Reset(VkCommandBuffer cb) {
 // has checked the pair, the rings and the UI entries. The interior samples (0 < t_k < 1, contiguous) are the ones that need a T-field slot; a
 // sample at t <= 0 / >= 1 is a real frame. V4 records the same with its own builds of both passes (and its group's buffers). A record that needs more slots than V3B_FLOW holds grows it first (a copy of the whole buffer, the
 // estimate included, into a larger one; the old buffer waits in blurGrave).
-bool Interpolator::Impl::v3Synth(VkCommandBuffer cb, Frame srcP, Frame srcC, Frame curr, Frame out, float t0, float t1, int n, bool gauss, uint32_t dumpStride, uint32_t dumpCount) {
+bool Interpolator::Impl::v3Synth(VkCommandBuffer cb, Frame srcP, Frame srcC, Frame curr, Frame out, float t0, float t1, int n, bool gauss, uint32_t dumpStride, uint32_t dumpCount, Turn turn) {
+    // the mouse turn: the synthesis writes turnImg, v4_turn turns that into out (in a second synth set). Otherwise exactly the record without it
+    const bool turned = turnActive() && estTurn && !dumpCount && std::isfinite(turn.x) && std::isfinite(turn.y) &&
+                        (std::hypot(turn.x, turn.y) > 0.02f || set.debugView == DebugView::Held);
+    if (turned && frameSets[R_SYNTH] + 2 > Interpolator::kSetRing) return false;
     int lo = n, hi = -1;
     float tk[16]{};   // the sample times, as recordSynthBlur computes them (double arithmetic): the shaders read these, so a sub-frame is recordSynth(t_k) exactly
     for (int k = 0; k < n && k < 16; k++) {
@@ -3833,7 +4004,8 @@ bool Interpolator::Impl::v3Synth(VkCommandBuffer cb, Frame srcP, Frame srcC, Fra
         g.bufs[V3B_FLOW] = nb;
         g.v3Ns = (uint32_t)need;
     }
-    VkDescriptorSet set_ = takeSet(R_SYNTH, srcP, srcC, out, false, rejectMasks(cb));
+    if (turned) uiFlushPendingInit(cb);   // (turnImg's first use, whatever uiProtection is)
+    VkDescriptorSet set_ = takeSet(R_SYNTH, srcP, srcC, turned ? Frame(turnView) : out, false, rejectMasks(cb));
     CmdFillBuffer(cb, buf[2], 0, 4, 0);
     CmdUpdateBuffer(cb, g.bufs[V3B_AUX].b, ((VkDeviceSize)v3Layout(W, H, set.flowScale).gOff() + 1200) * 4, sizeof(tk), tk);   // G.tk (G_TK)
     r.barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, CS, RW);
@@ -3862,10 +4034,24 @@ bool Interpolator::Impl::v3Synth(VkCommandBuffer cb, Frame srcP, Frame srcC, Fra
     v.lh = (int)dumpCount;
     r.runV3(detail ? P_V3_SYNTH_L : blend ? synthB : v4 ? P_V4_SYNTH : P_V3_SYNTH, v, divUp((int)W, 8), divUp((int)H, 8));
     const char* name = n == 1 ? "synth" : "blur synth";
+    if (turned) {
+        r.barrier(CS, VK_ACCESS_SHADER_WRITE_BIT, CS, RW);
+        r.stamp(name);
+        set_ = takeSet(R_SYNTH, Frame(turnView), curr, out, false, rejectMasks(cb));
+        const V3Layout V = v3Layout(W, H, set.flowScale);
+        const int c = std::max(1, (std::max(V.fw, V.fh) + 79) / 80);
+        const TurnPC tp{(int)W, (int)H, (V.fw + c - 1) / c, (V.fh + c - 1) / c, c * (int)set.flowScale, (int)v4Layout(W, H, set.flowScale).turn,
+                        (set.debugView == DebugView::Held ? 1 : 0) | (estSure ? 0 : 2), set.mouseFocal * (float)H, turn.x, turn.y};
+        CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set_, 0, nullptr);
+        CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipes[P_V4_TURN]);
+        CmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(TurnPC), &tp);
+        CmdDispatch(cb, divUp((int)W, 8), divUp((int)H, 8), 1);
+        name = "turn";
+    }
     if (estUi) {
         r.barrier(CS, VK_ACCESS_SHADER_WRITE_BIT, CS, RW);
         r.stamp(name);
-        uiRecordPatch(cb, curr, out, uiE[estEnt[1]]);   // the real UI pixels back over the generated frame
+        if (!(turned && uiE[estEnt[1]].v2)) uiRecordPatch(cb, curr, out, uiE[estEnt[1]]);   // the real UI pixels back over the generated frame (a turned CrosshairV2 frame has them)
         debugDraw(cb, set_, curr, out, 0, dumpCount ? 0 : nInt);   // Settings::debugView (Off: nothing)
         r.barrier(CS, VK_ACCESS_SHADER_WRITE_BIT, CS, VK_ACCESS_SHADER_READ_BIT);   // compute-only queue safe
         r.stamp("ui_patch");
@@ -3877,7 +4063,7 @@ bool Interpolator::Impl::v3Synth(VkCommandBuffer cb, Frame srcP, Frame srcC, Fra
     return true;
 }
 
-bool Interpolator::recordSynth(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t) {
+bool Interpolator::recordSynth(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t, Turn turn) {
     if (!m || !m->W || !(t > 0.0f && t < 1.0f)) return false;
     Impl& I = *m;
     if (!I.haveEst || prev.view != I.estPrev || curr.view != I.estCurr || !I.framesOk(prev) || !I.framesOk(curr) || !I.framesOk(out)) return false;
@@ -3892,7 +4078,7 @@ bool Interpolator::recordSynth(VkCommandBuffer cb, Frame prev, Frame curr, Frame
         if (I.estClean) { srcP = ep.frame(); srcC = ec.frame(); }
     }
     if (I.mv2()) return I.v2Synth(cb, srcP, srcC, curr, out, &t, 1, false);
-    if (I.v3Like()) return I.v3Synth(cb, srcP, srcC, curr, out, t, t, 1, false);
+    if (I.v3Like()) return I.v3Synth(cb, srcP, srcC, curr, out, t, t, 1, false, 0, 0, turn);
     VkDescriptorSet set = I.takeSet(Impl::R_SYNTH, srcP, srcC, out, false, I.rejectMasks(cb));
 
     Rec r(I, cb);
@@ -3946,12 +4132,12 @@ bool Interpolator::recordSynth(VkCommandBuffer cb, Frame prev, Frame curr, Frame
     return true;
 }
 
-bool Interpolator::recordSynthBlur(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t0, float t1) {
+bool Interpolator::recordSynthBlur(VkCommandBuffer cb, Frame prev, Frame curr, Frame out, float t0, float t1, Turn turn) {
     if (!m || !m->W || !(t0 >= 0.0f && t1 <= 1.0f && t0 <= t1)) return false;   // (also false for NaN)
     Impl& I = *m;
     const uint32_t N = I.set.blurSamples;
     const bool blur = N >= 2 && t0 < t1;
-    if (!blur && t1 > 0.0f && t1 < 1.0f) return recordSynth(cb, prev, curr, out, t1);   // one interior instant
+    if (!blur && t1 > 0.0f && t1 < 1.0f) return recordSynth(cb, prev, curr, out, t1, turn);   // one interior instant
     if (!I.haveEst || prev.view != I.estPrev || curr.view != I.estCurr || !I.framesOk(prev) || !I.framesOk(curr) || !I.framesOk(out)) return false;
     assert(I.frameSets[Impl::R_SYNTH] < kSetRing && "framegen: more than kSetRing recordSynth()/recordSynthBlur() since beginFrame()");
     if (I.frameSets[Impl::R_SYNTH] >= kSetRing) return false;
@@ -3977,7 +4163,7 @@ bool Interpolator::recordSynthBlur(VkCommandBuffer cb, Frame prev, Frame curr, F
         if (bp.t[k] > 0.0f && bp.t[k] < 1.0f) { lo = std::min(lo, k); hi = k; }
     const int nInt = hi - lo + 1;
     if (I.mv2()) return I.v2Synth(cb, srcP, srcC, curr, out, bp.t, n, I.set.blurWeights == BlurWeights::Gaussian);
-    if (I.v3Like()) return I.v3Synth(cb, srcP, srcC, curr, out, blur ? t0 : t1, t1, n, I.set.blurWeights == BlurWeights::Gaussian);
+    if (I.v3Like()) return I.v3Synth(cb, srcP, srcC, curr, out, blur ? t0 : t1, t1, n, I.set.blurWeights == BlurWeights::Gaussian, 0, 0, turn);
 
     // scratch: n slots of the field at t (flow res) and of the packed mismatch (full res)
     const VkDeviceSize errWords = (VkDeviceSize)((I.W + 3) / 4) * I.H;
@@ -4055,6 +4241,7 @@ bool Interpolator::record(VkCommandBuffer cb, Frame prev, Frame curr, Frame out,
     // both rings must have room, so that a refused record() records nothing
     assert(m->frameSets[0] < kSetRing && m->frameSets[1] < kSetRing && "framegen: more than kSetRing records since beginFrame()");
     if (m->frameSets[Impl::R_EST] >= kSetRing || m->frameSets[Impl::R_SYNTH] >= kSetRing) return false;
+    if (m->set.debugView == DebugView::Held && m->turnActive() && m->frameSets[Impl::R_SYNTH] + 2 > kSetRing) return false;   // (its synth is turned: two sets)
     if (m->uiActive() && m->uiFrameSets + 2 * m->uiObserveSets() + 2 + m->dbgUiSets() + (m->v2Fill() ? 2 : 0) > kUiSets) return false;   // 2 implicit observes + the patch (+ V2's two luma fills)
     return recordEstimate(cb, prev, curr) && recordSynth(cb, prev, curr, out, t);
 }

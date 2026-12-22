@@ -1,0 +1,58 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The mouse turn (v4_turn.glsl): what stands still on the screen, per cell of the flow grid, at the end of V4's estimate while the turn is on. pc.lw = the
+// region's offset, pc.lvl = c (cell side, flow px), pc.gw x pc.gh cells. Three steps with a barrier after each, one cell per thread; a step reads only words
+// no thread of it writes:
+//   iter 0: hold = share of the cell's flow px with screen-fixed evidence >= TN_E, renewed only while the scene moves (persistent)
+//   iter 1: closed = the hold with what it encloses (held cells within 10 to the left, right, above and below: the moving inside of a radar or a panel)
+//   iter 2: the weight of the turn from the closed hold; cell (0, 0) also the centre amplitude, from the plain hold
+#include "common.glsl"
+#include "v3_common.glsl"
+#include "v4_common.glsl"
+#include "v4_turn.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+float cellAt(int region, int x, int y) { return uintBitsToFloat(vb[pc.lw + region + y * pc.gw + x]); }
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy), grid = ivec2(pc.gw, pc.gh);
+    if (any(greaterThanEqual(g, grid))) return;
+    const int c = pc.lvl, i = g.y * pc.gw + g.x;
+    if (pc.iter == 0) {
+        if (vb[K_OK] == 0u || !v4CurOk(1)) return;
+        const vec2 mid = vec2(g * c) + 0.5 * float(c - 1);
+        if (!(length(v4Cam(K_CUR + 9, mid)) * float(pc.fscale) > 4.0)) return;
+        const ivec2 lo = g * c, hi = min(lo + c, ivec2(pc.fw, pc.fh));
+        const int slot = int(vb[K_SLOT]);
+        int n = 0;
+        for (int y = lo.y; y < hi.y; y++)
+            for (int x = lo.x; x < hi.x; x++)
+                if (v4MemFixedAt(true, slot, ivec2(x, y)) >= TN_E) n++;
+        const float now = smoothstep(0.06, 0.15, float(n) / float(max((hi.x - lo.x) * (hi.y - lo.y), 1)));
+        const float hold = cellAt(TN_HOLD, g.x, g.y);
+        vb[pc.lw + TN_HOLD + i] = floatBitsToUint(mix(hold, now, now > hold ? 0.5 : 0.1));
+    } else if (pc.iter == 1) {
+        float l = 0.0, r = 0.0, u = 0.0, d = 0.0;
+        for (int k = 1; k <= 10; k++) {
+            if (g.x - k >= 0) l = max(l, cellAt(TN_HOLD, g.x - k, g.y));
+            if (g.x + k < pc.gw) r = max(r, cellAt(TN_HOLD, g.x + k, g.y));
+            if (g.y - k >= 0) u = max(u, cellAt(TN_HOLD, g.x, g.y - k));
+            if (g.y + k < pc.gh) d = max(d, cellAt(TN_HOLD, g.x, g.y + k));
+        }
+        vb[pc.lw + TN_CLOSED + i] = floatBitsToUint(max(cellAt(TN_HOLD, g.x, g.y), min(min(l, r), min(u, d))));
+    } else {
+        const float R = TN_RAMP * float(pc.W) / float(c * pc.fscale);
+        const int r = int(ceil(R)) + 1;
+        float w = 1.0;
+        for (int y = max(g.y - r, 0); y <= min(g.y + r, pc.gh - 1); y++)
+            for (int x = max(g.x - r, 0); x <= min(g.x + r, pc.gw - 1); x++)
+                w = min(w, tnCell(cellAt(TN_CLOSED, x, y), length(vec2(x - g.x, y - g.y)), R));
+        vb[pc.lw + TN_W + i] = floatBitsToUint(clamp(w, 0.0, 1.0));
+        if (i != 0) return;
+        float sum = 0.0, n = 0.0;
+        for (int y = 0; y < pc.gh; y++)
+            for (int x = 0; x < pc.gw; x++)
+                if (distance((vec2(x, y) + 0.5) * float(c * pc.fscale), 0.5 * vec2(pc.W, pc.H)) <= 0.06 * float(pc.W)) { sum += cellAt(TN_HOLD, x, y); n += 1.0; }
+        vb[pc.lw + TN_AMP] = floatBitsToUint(1.0 - smoothstep(0.5, 0.85, sum / max(n, 1.0)));
+    }
+}

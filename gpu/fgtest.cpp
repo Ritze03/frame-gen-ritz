@@ -1,5 +1,5 @@
 // fgtest: runs framegen::Interpolator on raw RGBA8 frame pairs and/or benchmarks it.
-//   fgtest [--bgra] [--format F] [--split] [--t T1,T2,..] [--bench N [--mult M]] [--set k=v,..] [--then k=v,..] [--stats] [--window N]
+//   fgtest [--bgra] [--format F] [--split] [--t T1,T2,..] [--bench N [--mult M]] [--set k=v,..] [--then k=v,..] [--stats] [--window N] [--turn dx,dy]
 //          [--dump DIR] W H prev.rgba curr.rgba out.rgba [prev curr out ...]
 // Files are tightly packed RGBA8, W*H*4 bytes. --t: generated times (default 0.5). With one t and no --split
 // each pair uses record(t); otherwise recordEstimate once + recordSynth per t, each into its own output
@@ -10,7 +10,7 @@
 // readback; rgb10 / f16 / p010 as PQ HDR, f16lin as scRGB, see Fmt below).
 // --seq "S0;S1;..": live-toggle test: before pair i, setSettings(--set + state min(i, n-1)) and releaseUnusedMotion() (settingsError / setSettings failures end the run).
 // --set k=v[,k=v..]: framegen::Settings (keys = field names: trustLow trustHigh globalFallback sceneCutSad hudBonus
-// smoothBonus searchPenalty searchRadius searchRadiusTop subpixel flowScale pyramidMinSide v2StaticMask v3Smear v3OcclSoft v3Unsure v3SceneCut v3ColourWindow v3DetailSplit v3Blend v3Motion v3Guard=off|guard|v2motion (or 0|1|2); debugView=off|motion|uimask|uiclean (or 0..3); algo=v1|v2|learned|v3|v4 = motionVersion; v4Off=N (Interpolator::setDebugV4, V3's passes in place of V4's; one value for the whole run); v2Mode=quality|performance;
+// smoothBonus searchPenalty searchRadius searchRadiusTop subpixel flowScale pyramidMinSide v2StaticMask v3Smear v3OcclSoft v3Unsure v3SceneCut v3ColourWindow v3DetailSplit v3Blend v3Motion v3Guard=off|guard|v2motion (or 0|1|2); debugView=off|motion|uimask|uiclean|held (or 0..4); mouseTurn mouseFocal; algo=v1|v2|learned|v3|v4 = motionVersion; v4Off=N (Interpolator::setDebugV4, V3's passes in place of V4's; one value for the whole run); v2Mode=quality|performance;
 // learnedNet=e2v5 (MotionVersion::Learned's net), learnedHalf, learnedZeroTest, learnedStaticGuard (0|1); ui=off|crosshair|wholescreen|crosshairv2 =
 // uiProtection, with uiHistory uiBoxHeightFrac uiBoxWidth uiBoxHeight uiCrosshairArea uiBoxOffsetX uiBoxOffsetY uiStillFrames
 // uiStillThreshold uiInpaintReach uiMaxStillFraction uiContrastThreshold uiLeaveFrames uiReentryFrames uiEstimateFill), passed to init.
@@ -25,6 +25,8 @@
 // --stats: after each pair print "STATS <pair> <untrusted px> <SAD sum x256> <SAD blocks> <W*H>" to stdout (the inputs of the
 // whole-frame fallback / scene-cut decisions of the pair's last synth, via Interpolator::recordDebugCounters; read-only), then "BLEND <pair> <0|1>"
 // (Interpolator::v3BlendActive(): 1 = the learned-blend build runs under the settings).
+// --turn dx,dy: the mouse turn (framegen::Turn, full-res px) on every synth (estimate + recordSynth, as --split); needs --set mouseTurn=1,algo=v4. With it, or
+// with mouseTurn=1, --stats also prints "TURNFIT <pair> <serial> <valid> <dx> <dy>" (Interpolator::readCameraFit).
 // --window N: destroy + init the Interpolator before every N-th pair (pair 0, N, 2N, ..): independent windows of consecutive
 // pairs in one call, no state carried across (bench/score; UI protection warms up again per window). Neither changes any output.
 // --dump DIR (created if missing): after each pair write DIR/pair_NNNN.fgmaps (Interpolator::recordDebugMaps, read-only, output unchanged): a 64-byte
@@ -107,14 +109,17 @@ static bool parseSettings(char* str, framegen::Settings& s) {
         else if (k == "v3DetailSplit") s.v3DetailSplit = v != 0;
         else if (k == "v3Blend") s.v3Blend = (uint8_t)std::min(std::max(v, 0.0), 255.0);   // learned blend (experimental): 0 = the rule, 1 Fluidity, 2 Consistency = the nets (> kV3BlendMax is refused by settingsError)
         else if (k == "v3Motion") s.v3Motion = (uint8_t)std::min(std::max(v, 0.0), 255.0);   // 0 = V3 as is, 1 = V3.5 (> kV3MotionMax is refused)
-        else if (k == "debugView") {   // Settings::debugView: off | motion | uimask | uiclean (or 0..3; a value above is refused by validate)
+        else if (k == "debugView") {   // Settings::debugView: off | motion | uimask | uiclean | held (or 0..4; a value above is refused by validate)
             std::string a = eq + 1;
             if (a == "off") s.debugView = framegen::DebugView::Off;
             else if (a == "motion") s.debugView = framegen::DebugView::Motion;
             else if (a == "uimask") s.debugView = framegen::DebugView::UiMask;
             else if (a == "uiclean") s.debugView = framegen::DebugView::UiClean;
+            else if (a == "held") s.debugView = framegen::DebugView::Held;
             else s.debugView = (framegen::DebugView)(uint8_t)v;
         }
+        else if (k == "mouseTurn") s.mouseTurn = v != 0;
+        else if (k == "mouseFocal") s.mouseFocal = (float)v;
         else if (k == "v3Guard") {   // V3 + V2 Quality's motion: off | guard | v2motion
             std::string a = eq + 1;
             if (a == "off" || a == "0") s.v3Guard = framegen::V3Guard::Off;
@@ -414,6 +419,9 @@ int main(int argc, char** argv) {
     bool bgra = false;
     int bench = 0, mult = 2;
     bool split = false, stats = false, marker = false;
+    framegen::Turn turn;   // --turn
+    bool turnGiven = false;
+    uint32_t fitSerial = 0;
     framegen::Settings initS;
     bool haveInit = false;
     std::vector<std::string> trackFiles;   // --track-files
@@ -443,6 +451,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--bench") && i + 1 < argc) bench = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--mult") && i + 1 < argc) mult = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--split")) split = true;
+        else if (!strcmp(argv[i], "--turn") && i + 1 < argc) { if (sscanf(argv[++i], "%f,%f", &turn.x, &turn.y) != 2) { fprintf(stderr, "--turn dx,dy\n"); return 2; } turnGiven = true; }
         else if (!strcmp(argv[i], "--stats")) stats = true;
         else if (!strcmp(argv[i], "--init") && i + 1 < argc) { haveInit = true; if (!parseSettings(argv[++i], initS)) return 2; }   // task 107: the settings init() gets (a host that starts as V1 and switches with setSettings); the --set / --seq states apply on top before the pairs
         else if (!strcmp(argv[i], "--track-files") && i + 1 < argc) {   // task 107: at the first pair that does not continue the stream, these real frames are uploaded and recordTrack'd first (a host that was paused: only recordTrack runs)
@@ -714,6 +723,7 @@ int main(int argc, char** argv) {
             vkDeviceWaitIdle(dev);
             if (!fg.init(info) || !fg.setDebugV4(gV4Off)) { fprintf(stderr, "fg.init (--window) failed\n"); return 1; }
             lastSlot = -1;
+            fitSerial = 0;
         }
         if (!uiOn) {
             upload(pos[p], prev);
@@ -764,12 +774,12 @@ int main(int argc, char** argv) {
             if (!fg.setSettings(setB)) { fprintf(stderr, "setSettings failed (invalid or structural --then?)\n"); return 1; }
             if (!fg.record(cb, prev.fr(), curr.fr(), outs[1].fr(), tcur[0])) { fprintf(stderr, "fg.record failed\n"); return 1; }
             fg.setSettings(setA);   // the next pair starts from A again
-        } else if (tcur.size() == 1 && !split) {
+        } else if (tcur.size() == 1 && !split && !turnGiven) {
             if (!fg.record(cb, prev.fr(), curr.fr(), out.fr(), tcur[0])) { fprintf(stderr, "fg.record failed\n"); return 1; }
         } else {
             if (!fg.recordEstimate(cb, prev.fr(), curr.fr())) { fprintf(stderr, "fg.recordEstimate failed\n"); return 1; }
             for (size_t k = 0; k < tcur.size(); k++)
-                if (!fg.recordSynth(cb, prev.fr(), curr.fr(), outs[k].fr(), tcur[k])) { fprintf(stderr, "fg.recordSynth failed\n"); return 1; }
+                if (!fg.recordSynth(cb, prev.fr(), curr.fr(), outs[k].fr(), tcur[k], turn)) { fprintf(stderr, "fg.recordSynth failed\n"); return 1; }
         }
         if (stats) {
             if (!fg.recordDebugCounters(cb, dbg, 0)) { fprintf(stderr, "recordDebugCounters failed\n"); return 1; }
@@ -851,6 +861,8 @@ int main(int argc, char** argv) {
             vkFreeMemory(dev, wm, nullptr);
         }
         if (stats) {
+            for (framegen::CameraFit cf; fg.readCameraFit(cf, fitSerial); fitSerial = cf.serial)
+                printf("TURNFIT %zu %u %d %g %g\n", pairIdx, cf.serial, (int)cf.valid, cf.shiftPx[0], cf.shiftPx[1]);
             printf("STATS %zu %u %u %u %zu\n", pairIdx, dbgMap[0], dbgMap[1], fg.debugSadBlocks(), (size_t)W * H);
             printf("BLEND %zu %d\n", pairIdx, (int)fg.v3BlendActive());   // Interpolator::v3BlendActive(): 1 = the learned-blend build ran under the settings
             printf("MOTION %zu %d\n", pairIdx, (int)fg.v3MotionActive());   // Interpolator::v3MotionActive(): 1 = V3.5's motion passes ran under the settings
@@ -872,10 +884,10 @@ int main(int argc, char** argv) {
 
     // one real pair: 2x = record(0.5); M x = recordEstimate + M-1 recordSynth at k/M into distinct outputs
     auto pair = [&]() -> bool {   // the last pair's frames (with UI protection: observed)
-        if (mult <= 2) return fg.record(cb, P->fr(), C->fr(), out.fr());
+        if (mult <= 2 && !turnGiven) return fg.record(cb, P->fr(), C->fr(), out.fr());
         if (!fg.recordEstimate(cb, P->fr(), C->fr())) return false;
-        for (int k = 1; k < mult; k++)
-            if (!fg.recordSynth(cb, P->fr(), C->fr(), outs[k - 1].fr(), (float)k / mult)) return false;
+        for (int k = 1; k < std::max(mult, 2); k++)
+            if (!fg.recordSynth(cb, P->fr(), C->fr(), outs[k - 1].fr(), (float)k / std::max(mult, 2), turn)) return false;
         return true;
     };
     if (bench > 0) {
@@ -915,7 +927,8 @@ int main(int argc, char** argv) {
         VkQueryPool pool;
         CK(vkCreateQueryPool(dev, &qp, nullptr, &pool));
         const int setsPer = std::max(mult - 1, 1) + (setA.motionVersion == framegen::MotionVersion::V3 && setA.v3Guard != framegen::V3Guard::Off ? 1 : 0);   // the guard takes a second set per estimate
-        int batch = std::min(bench, (int)(framegen::Interpolator::kSetRing - 1) / setsPer);
+        const int turnPer = turnGiven || setA.debugView == framegen::DebugView::Held ? 2 : 1;   // a turned synth takes a second synth set
+        int batch = std::min(bench, (int)(framegen::Interpolator::kSetRing - 1) / (setsPer * turnPer));
         if (setA.uiProtection != framegen::UiProtection::Off && (setA.debugView == framegen::DebugView::UiMask || setA.debugView == framegen::DebugView::UiClean)) {   // the UI views take up to 2 more sets of the kUiSets ring per synthesis
             const int uiPer = (setA.uiProtection == framegen::UiProtection::WholeScreen ? 2 : 1) + 2 + 2 + (setA.uiProtection == framegen::UiProtection::CrosshairV2 && setA.uiEstimateFill ? 2 : 0);
             batch = std::max(1, std::min(batch, (int)(framegen::Interpolator::kUiSets - 2) / uiPer));

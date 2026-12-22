@@ -1,0 +1,107 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The mouse turn (v4_turn.glsl): the finished generated frame (texPrev), turned as a whole by what the mouse did since, into outImg. Nothing is decided per
+// pixel but the sure CrosshairV2 pixels (curr's mask urC + the "sure" bytes, v4_sure.comp): they are curr's pixel at their place and are not sampled from.
+// Full resolution, 8x8 threads.
+#define V4   // ui_reject.glsl: urC
+#include "common.glsl"
+#include "v4_turn.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+// framegen.cpp TurnPC. cell: full-res px; off: the turn's region; view: bit 0 = DebugView::Held, bit 1 = the estimate ran no v4_sure
+// (a box higher than half the picture is not taken out of the estimate, so nothing wrote the "sure" bytes; the crosshair must still stay in place); f: focal length, full-res px; d: the turn, not yet capped
+layout(push_constant) uniform TurnPC { int W, H, gw, gh, cell, off, view; float f; vec2 d; } pc;
+layout(set = 0, binding = 16, std430) readonly buffer V4Buf { uint vb[]; };
+
+#if defined(FG_FORMAT_RGB10) || defined(FG_FORMAT_F16)
+const float RED = 0.6;   // HDR formats: PQ code values stay moderate
+#else
+const float RED = 1.0;
+#endif
+
+ivec2 mo, msz;   // curr's mask rectangle (empty without one)
+int mstride;
+
+bool sureAt(ivec2 q) {
+    const ivec2 r = q - mo;
+    if (any(lessThan(r, ivec2(0))) || any(greaterThanEqual(r, msz))) return false;
+    const int sh = 8 * (r.x & 3);
+    if (((urC[4 + r.y * mstride + (r.x >> 2)] >> sh) & 255u) != 255u) return false;
+    if ((pc.view & 2) != 0 || r.x >= 4 * TN_SURE_ROW || r.y >= 512) return true;   // no stored byte: the mask alone
+    return ((vb[pc.off + TN_SURE + r.y * TN_SURE_ROW + (r.x >> 2)] >> sh) & 255u) >= 2u;
+}
+bool sureIn(ivec2 lo, ivec2 hi) {
+    lo = max(lo, mo);
+    hi = min(hi, mo + msz - 1);
+    for (int y = lo.y; y <= hi.y; y++)
+        for (int x = lo.x; x <= hi.x; x++)
+            if (sureAt(ivec2(x, y))) return true;
+    return false;
+}
+vec4 bil(vec2 q) { return textureLod(texPrev, (q + 0.5) / vec2(pc.W, pc.H), 0.0); }
+// as v3_synth.comp's v4Sharp: a 5-tap Catmull-Rom sample limited to the range of the 2x2 texels around pos; exact at whole pixels
+vec3 sharp(vec2 pos) {
+    pos = roundEven(pos * 32.0) * (1.0 / 32.0);
+    const vec2 i = floor(pos), f = pos - i;
+    const vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    const vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+    const vec2 w12 = w1 + w2;   // >= 1
+    const vec2 size = vec2(pc.W, pc.H);
+    const vec2 u0 = (i - 0.5) / size, u12 = (i + 0.5 + w2 / w12) / size, u3 = (i + 2.5) / size;
+    const float a = w12.x * w0.y, b = w0.x * w12.y, c = w12.x * w12.y, d = w3.x * w12.y, e = w12.x * w3.y;
+    const vec3 sum = a * textureLod(texPrev, vec2(u12.x, u0.y), 0.0).rgb + b * textureLod(texPrev, vec2(u0.x, u12.y), 0.0).rgb + c * textureLod(texPrev, u12, 0.0).rgb
+                   + d * textureLod(texPrev, vec2(u3.x, u12.y), 0.0).rgb + e * textureLod(texPrev, vec2(u12.x, u3.y), 0.0).rgb;
+    vec3 lo = vec3(1e9), hi = vec3(-1e9);
+    for (int k = 0; k < 4; k++) {
+        const vec3 v = texelFetch(texPrev, clamp(ivec2(i) + ivec2(k & 1, k >> 1), ivec2(0), ivec2(pc.W - 1, pc.H - 1)), 0).rgb;
+        lo = min(lo, v);
+        hi = max(hi, v);
+    }
+    return clamp(sum / (a + b + c + d + e), lo, hi);
+}
+// the colour at q; near sure pixels, which must not be dragged along: the mean of the first ring of samples around q that touches none of them
+vec3 colourAt(vec2 q) {
+    const ivec2 i = ivec2(floor(q));
+    if (!sureIn(i - 1, i + 2)) return sharp(q);
+    for (int r = 0; r <= 8; r++) {
+        vec3 sum = vec3(0.0);
+        float n = 0.0;
+        for (int y = -1; y <= 1; y++)
+            for (int x = -1; x <= 1; x++) {
+                if (r > 0 ? x == 0 && y == 0 : x != 0 || y != 0) continue;
+                const vec2 s = q + float(r) * vec2(x, y);
+                const ivec2 j = ivec2(floor(s));
+                if (sureIn(j, j + 1)) continue;
+                sum += bil(s).rgb;
+                n += 1.0;
+            }
+        if (n > 0.0) return sum / n;
+    }
+    return bil(q).rgb;
+}
+float cellW(int x, int y) { return uintBitsToFloat(vb[pc.off + TN_W + clamp(y, 0, pc.gh - 1) * pc.gw + clamp(x, 0, pc.gw - 1)]); }
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.W || p.y >= pc.H) return;
+    mo = ivec2(int(urC[1] & 0xFFFFu), int(urC[1] >> 16));
+    msz = ivec2(int(urC[2] & 0xFFFFu), int(urC[2] >> 16));
+    mstride = int(urC[3]);
+    vec4 o;
+    float w = 0.0;
+    if (sureAt(p)) {
+        o = vec4(texelFetch(texCurr, p, 0).rgb, texelFetch(texPrev, p, 0).a);
+    } else {
+        const vec2 u = (vec2(p) + 0.5) / float(pc.cell) - 0.5;
+        const ivec2 i = ivec2(floor(u));
+        const vec2 f = u - vec2(i);
+        const float cw = mix(mix(cellW(i.x, i.y), cellW(i.x + 1, i.y), f.x), mix(cellW(i.x, i.y + 1), cellW(i.x + 1, i.y + 1), f.x), f.y);
+        const vec3 m = tnMap(vec2(p), vec2(pc.W, pc.H), tnCap(pc.d, float(pc.W), pc.f), pc.f, cw, uintBitsToFloat(vb[pc.off + TN_AMP]));
+        w = clamp(m.z, 0.0, 1.0);
+        o = vec4(colourAt(m.xy), bil(m.xy).a);
+#if defined(FG_FORMAT_F16)
+        if (any(isnan(o.rgb)) || any(isinf(o.rgb))) o.rgb = texelFetch(texPrev, clamp(ivec2(floor(m.xy + 0.5)), ivec2(0), ivec2(pc.W - 1, pc.H - 1)), 0).rgb;
+#endif
+    }
+    if ((pc.view & 1) != 0) o.rgb = mix(o.rgb, vec3(RED, 0.0, 0.0), 0.5 * (1.0 - w));
+    imageStore(outImg, p, o);
+}

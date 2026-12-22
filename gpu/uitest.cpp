@@ -2330,16 +2330,16 @@ static int debugViewCheck(int W, int H) {
             expect(r.out[0] == r0.out[0] && r.out[1] == r0.out[1], v == DebugView::UiMask ? "protection Off + UiMask: identical to debugView Off" : "protection Off + UiClean: identical to debugView Off");
         }
     }
-    // validation: 0..3 accepted, above refused (the field is one byte: no wrap)
+    // validation: 0..4 accepted, above refused (the field is one byte: no wrap)
     {
-        Settings s; s.debugView = (DebugView)3;
-        expect(Interpolator::validate(s), "validate accepts debugView 0..3");
-        s.debugView = (DebugView)4;
-        expect(!Interpolator::validate(s), "validate refuses debugView 4");
+        Settings s; s.debugView = (DebugView)4;
+        expect(Interpolator::validate(s), "validate accepts debugView 0..4");
+        s.debugView = (DebugView)5;
+        expect(!Interpolator::validate(s), "validate refuses debugView 5");
         s.debugView = (DebugView)255;
         expect(!Interpolator::validate(s), "validate refuses debugView 255");
         printf("   sizeof(Settings) = %zu, offsetof(debugView) = %zu, offsetof(v3Blend) = %zu\n", sizeof(Settings), offsetof(Settings, debugView), offsetof(Settings, v3Blend));
-        expect(sizeof(Settings) == 164 && offsetof(Settings, debugView) == 143 && offsetof(Settings, v3Guard) == 144, "sizeof(Settings) stays 164, debugView at 143, v3Guard still at 144");
+        expect(sizeof(Settings) == 172 && offsetof(Settings, debugView) == 143 && offsetof(Settings, v3Guard) == 144, "sizeof(Settings) 172, debugView at 143, v3Guard still at 144");
     }
     return fails;
 }
