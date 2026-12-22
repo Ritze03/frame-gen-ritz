@@ -3,7 +3,7 @@
 const float TN_EDGE = 0.06, TN_RAMP = 0.10, TN_DISC = 0.04;   // shares of the width: longest shift at the side edges, ramp of the weight, disc at the centre
 const float TN_E = 5.0;   // screen-fixed evidence (of 8) from which a flow px counts as held
 // words from the region: 0..3 the fit (valid, shift x, y in full-res px, share that agrees), 4 the centre amplitude, then per cell the hold, the closed
-// hold and the weight, then the "sure UI" bytes (TN_SURE_ROW words per row, 512 rows, in the layout of the mask rectangle)
+// hold and the weight, then the "sure UI" bytes (TN_SURE_ROW words per row, 512 rows: the middle of the mask rectangle, tnSureAt)
 const int TN_AMP = 4, TN_HOLD = 16, TN_CLOSED = 6416, TN_W = 12816, TN_SURE = 19216, TN_SURE_ROW = 128;
 
 vec2 tnCap(vec2 d, float W, float f) {   // the longest turn, approached softly from 60 % of it on
@@ -25,6 +25,8 @@ float tnSoft(float p, float D, float n) {   // p - D kept inside the picture: wi
 }
 float tnDisc(vec2 X, float W) { return clamp(1.0 - (length(X) - TN_DISC * W) / (TN_RAMP * W), 0.0, 1.0); }
 float tnCell(float hold, float dist, float R) { return 1.0 - hold + max(dist - 1.0, 0.0) / R; }   // dist, R (the ramp) in cells
+float tnHeld(float closed, vec2 X, float W, float amp) { return closed * (1.0 - amp * tnDisc(X, W)); }   // what the weight counts of a held cell whose centre is X: nothing inside the disc
+ivec2 tnSureAt(int stride, int h) { return max(ivec2(stride - TN_SURE_ROW, h - 512), ivec2(0)) / 2; }   // the stored part of the mask rectangle, its middle: first word, first row
 vec2 tnOwn(vec2 x, vec2 v) {   // x = X / f: the turn (at the centre) that moves the content at x by v
     const float a = 1.0 + x.x * x.x, b = x.x * x.y, e = 1.0 + x.y * x.y;
     return vec2(e * v.x - b * v.y, a * v.y - b * v.x) / (a * e - b * b);

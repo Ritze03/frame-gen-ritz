@@ -1,14 +1,14 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 // The mouse turn (v4_turn.glsl): the finished generated frame (texPrev), turned as a whole by what the mouse did since, into outImg. Nothing is decided per
-// pixel but the sure CrosshairV2 pixels (curr's mask urC + the "sure" bytes, v4_sure.comp): they are curr's pixel at their place and are not sampled from.
+// pixel but the pasted CrosshairV2 pixels (curr's mask urC): the sure ones (the "sure" bytes, v4_sure.comp) are curr's pixel at their place and are not sampled
+// from; the others are curr's pixel only where the weight of the turn is below 0.25.
 // Full resolution, 8x8 threads.
 #define V4   // ui_reject.glsl: urC
 #include "common.glsl"
 #include "v4_turn.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
-// framegen.cpp TurnPC. cell: full-res px; off: the turn's region; view: bit 0 = DebugView::Held, bit 1 = the estimate ran no v4_sure
-// (a box higher than half the picture is not taken out of the estimate, so nothing wrote the "sure" bytes; the crosshair must still stay in place); f: focal length, full-res px; d: the turn, not yet capped
+// framegen.cpp TurnPC. cell: full-res px; off: the turn's region; view: bit 0 = DebugView::Held; f: focal length, full-res px; d: the turn, not yet capped
 layout(push_constant) uniform TurnPC { int W, H, gw, gh, cell, off, view; float f; vec2 d; } pc;
 layout(set = 0, binding = 16, std430) readonly buffer V4Buf { uint vb[]; };
 
@@ -21,13 +21,16 @@ const float RED = 1.0;
 ivec2 mo, msz;   // curr's mask rectangle (empty without one)
 int mstride;
 
-bool sureAt(ivec2 q) {
+bool pasted(ivec2 q) {
     const ivec2 r = q - mo;
     if (any(lessThan(r, ivec2(0))) || any(greaterThanEqual(r, msz))) return false;
-    const int sh = 8 * (r.x & 3);
-    if (((urC[4 + r.y * mstride + (r.x >> 2)] >> sh) & 255u) != 255u) return false;
-    if ((pc.view & 2) != 0 || r.x >= 4 * TN_SURE_ROW || r.y >= 512) return true;   // no stored byte: the mask alone
-    return ((vb[pc.off + TN_SURE + r.y * TN_SURE_ROW + (r.x >> 2)] >> sh) & 255u) >= 2u;
+    return ((urC[4 + r.y * mstride + (r.x >> 2)] >> (8 * (r.x & 3))) & 255u) == 255u;
+}
+bool sureAt(ivec2 q) {
+    if (!pasted(q)) return false;
+    const ivec2 r = q - mo, s = ivec2(r.x >> 2, r.y) - tnSureAt(mstride, msz.y);
+    if (any(lessThan(s, ivec2(0))) || s.x >= TN_SURE_ROW || s.y >= 512) return false;   // not stored: not sure
+    return ((vb[pc.off + TN_SURE + s.y * TN_SURE_ROW + s.x] >> (8 * (r.x & 3))) & 255u) >= 2u;
 }
 bool sureIn(ivec2 lo, ivec2 hi) {
     lo = max(lo, mo);
@@ -60,8 +63,9 @@ vec3 sharp(vec2 pos) {
 }
 // the colour at q; near sure pixels, which must not be dragged along: the mean of the first ring of samples around q that touches none of them
 vec3 colourAt(vec2 q) {
-    const ivec2 i = ivec2(floor(q));
-    if (!sureIn(i - 1, i + 2)) return sharp(q);
+    q = roundEven(q * 32.0) * (1.0 / 32.0);   // as sharp(): only texels with a weight count (on: the next one along this axis has one)
+    const ivec2 i = ivec2(floor(q)), on = ivec2(greaterThan(fract(q), vec2(0.0)));
+    if (!sureIn(i - on, i + 2 * on)) return sharp(q);
     for (int r = 0; r <= 8; r++) {
         vec3 sum = vec3(0.0);
         float n = 0.0;
@@ -70,7 +74,7 @@ vec3 colourAt(vec2 q) {
                 if (r > 0 ? x == 0 && y == 0 : x != 0 || y != 0) continue;
                 const vec2 s = q + float(r) * vec2(x, y);
                 const ivec2 j = ivec2(floor(s));
-                if (sureIn(j, j + 1)) continue;
+                if (sureIn(j, j + on)) continue;
                 sum += bil(s).rgb;
                 n += 1.0;
             }
@@ -97,10 +101,16 @@ void main() {
         const float cw = mix(mix(cellW(i.x, i.y), cellW(i.x + 1, i.y), f.x), mix(cellW(i.x, i.y + 1), cellW(i.x + 1, i.y + 1), f.x), f.y);
         const vec3 m = tnMap(vec2(p), vec2(pc.W, pc.H), tnCap(pc.d, float(pc.W), pc.f), pc.f, cw, uintBitsToFloat(vb[pc.off + TN_AMP]));
         w = clamp(m.z, 0.0, 1.0);
-        o = vec4(colourAt(m.xy), bil(m.xy).a);
+        // the cells' hold was learned while the camera moved, so a low weight proves HUD; still scenery that CrosshairV2 marked has a high one and turns
+        if (w < 0.25 && pasted(p)) {
+            w = 0.0;
+            o = vec4(texelFetch(texCurr, p, 0).rgb, texelFetch(texPrev, p, 0).a);
+        } else {
+            o = vec4(colourAt(m.xy), bil(m.xy).a);
 #if defined(FG_FORMAT_F16)
-        if (any(isnan(o.rgb)) || any(isinf(o.rgb))) o.rgb = texelFetch(texPrev, clamp(ivec2(floor(m.xy + 0.5)), ivec2(0), ivec2(pc.W - 1, pc.H - 1)), 0).rgb;
+            if (any(isnan(o.rgb)) || any(isinf(o.rgb))) o.rgb = texelFetch(texPrev, clamp(ivec2(floor(m.xy + 0.5)), ivec2(0), ivec2(pc.W - 1, pc.H - 1)), 0).rgb;
 #endif
+        }
     }
     if ((pc.view & 1) != 0) o.rgb = mix(o.rgb, vec3(RED, 0.0, 0.0), 0.5 * (1.0 - w));
     imageStore(outImg, p, o);

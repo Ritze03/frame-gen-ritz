@@ -193,21 +193,36 @@ int main() {
           const float R = TN_RAMP * W / float(cell);
           const int rr = int(std::ceil(R)) + 1;
           float minStep = 1e9f;
+          auto centre = [&](int x, int y) { return (vec2(x, y) + 0.5f) * float(cell) - 0.5f * vec2(W, H); };
+          auto weights = [&](const std::vector<float>& hold, float amp) {   // v4_hold iter 2
+              std::vector<float> w(gw * gh);
+              for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
+                  float v = 1.f;
+                  for (int j = max(y - rr, 0); j <= min(y + rr, gh - 1); j++) for (int i = max(x - rr, 0); i <= min(x + rr, gw - 1); i++)
+                      v = min(v, tnCell(tnHeld(hold[j * gw + i], centre(i, j), W, amp), length(vec2(i - x, j - y)), R));
+                  w[y * gw + x] = clamp(v, 0.f, 1.f);
+              }
+              return w;
+          };
+          {   // held cells inside the disc only, amplitude 1: no weight is taken (no ring of lower weight around the disc)
+              std::vector<float> hold(gw * gh, 0.f);
+              int held = 0;
+              for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++)
+                  if (length(centre(x, y)) <= TN_DISC * W) { hold[y * gw + x] = 1.f; held++; }
+              int less = 0;
+              for (float v : weights(hold, 1.f)) if (v != 1.f) less++;
+              CHECK(held > 0 && less == 0, "%dx%d: %d held in the disc, %d weights below 1", q.x, q.y, held, less);
+          }
           for (int it = 0; it < 12; it++) {
-              std::vector<float> hold(gw * gh, 0.f), w(gw * gh, 1.f);
+              std::vector<float> hold(gw * gh, 0.f);
               for (int b = 0; b < it; b++) {   // it = 0: nothing held
                   const int x0 = int(un(g) * gw), y0 = int(un(g) * gh), bw = 1 + int(un(g) * 12), bh = 1 + int(un(g) * 8);
                   const float v = un(g) < .7f ? 1.f : un(g);
                   for (int y = y0; y < min(gh, y0 + bh); y++) for (int x = x0; x < min(gw, x0 + bw); x++) hold[y * gw + x] = v;
               }
-              for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
-                  float v = 1.f;
-                  for (int j = max(y - rr, 0); j <= min(y + rr, gh - 1); j++) for (int i = max(x - rr, 0); i <= min(x + rr, gw - 1); i++)
-                      v = min(v, tnCell(hold[j * gw + i], length(vec2(i - x, j - y)), R));
-                  w[y * gw + x] = clamp(v, 0.f, 1.f);
-              }
               const float amp = it % 3 == 2 ? 0.f : 1.f, ang = 6.2831853f * un(g);
               const vec2 d = tnCap((it == 1 ? 1000.f : 2.f * m * un(g) + (it < 4 ? 2.f * m : 0.f)) * vec2(cos(ang), sin(ang)), W, f);
+              const std::vector<float> w = weights(hold, amp);
               auto at = [&](int x, int y) { return w[clamp(y, 0, gh - 1) * gw + clamp(x, 0, gw - 1)]; };
               auto map = [&](vec2 p, vec2 turn) {
                   const vec2 u = (p + 0.5f) / float(cell) - 0.5f, i = floor(u), fr = u - i;
@@ -231,6 +246,9 @@ int main() {
           CHECK(minStep > 0.f, "%dx%d: the map folds: %f", q.x, q.y, minStep);
           printf("turn %dx%d: longest %.1f px, tnSource off %.5f px, centre off %.4f px, smallest step %.3f\n", q.x, q.y, m, worstSrc, worstMid, minStep);
       }
+      for (auto& b : {ivec2(64, 64), ivec2(511, 300), ivec2(512, 512)})   // the stored "sure" bytes: a mask rectangle of w px has (w + 3) / 4 words per row
+          CHECK(tnSureAt((b.x + 3) / 4, b.y) == ivec2(0), "tnSureAt %dx%d", b.x, b.y);
+      CHECK(tnSureAt(1280 / 4, 960) == ivec2(96, 224), "tnSureAt 1280x960: %d %d", tnSureAt(320, 960).x, tnSureAt(320, 960).y);
       double worst = 0;
       for (int i = 0; i < 10000; i++) {   // tnOwn inverts the linear form
           const vec2 x(nd(g), nd(g)), d(30.f * nd(g), 30.f * nd(g));

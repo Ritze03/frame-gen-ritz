@@ -3,7 +3,7 @@
 // The mouse turn (v4_turn.glsl), CrosshairV2 pairs: which pasted pixels are UI for sure. While the camera stands still CrosshairV2 also marks scenery inside
 // its box; pasted at its place it would stand still in the middle of a turning picture. So a pixel counts only after it was pasted (byte 255 of curr's mask) in
 // two pairs in which the camera moved: per byte min(old + 1, 2), else 0; unchanged while the camera stands still. pc.lw = the region's offset. One mask word
-// (4 pixels) per thread; rows / columns beyond 512 are not stored.
+// (4 pixels) per thread; only the middle 512 x 512 px of the mask rectangle are stored (tnSureAt).
 #define V4   // ui_reject.glsl: urC
 #include "common.glsl"
 #include "v3_common.glsl"
@@ -16,7 +16,8 @@ void main() {
     const int stride = int(urC[3]), h = int(urC[2] >> 16);
     if (x >= min(stride, TN_SURE_ROW) || y >= min(h, 512)) return;
     if (!v4CurOk(1) || !(length(v4Cam(K_CUR + 9, vec2(pc.cx, pc.cy))) * float(pc.fscale) > 3.0)) return;
-    const uint m = urC[4 + y * stride + x];
+    const ivec2 first = tnSureAt(stride, h);
+    const uint m = urC[4 + (first.y + y) * stride + first.x + x];
     const int at = pc.lw + TN_SURE + y * TN_SURE_ROW + x;
     const uint old = vb[at];
     uint v = 0u;

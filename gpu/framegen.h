@@ -367,7 +367,7 @@ struct Settings {
     // without the setting. Only the Rgba8 / Bgra8 and Rgb10 builds have the nets (v3BlendActive() says whether they run): with another Format, or with v3DetailSplit on, a non-zero value falls back to the rule (gpu/V3.md
     // 3.16 "As built (learned blend)"). Acts in the synthesis (from the next recordSynth, no re-estimate), selects a third build of it (P_V3_SYNTH_B).
     uint8_t v3Blend = 0;
-    // debugView (see DebugView; 0..3, anything above is refused): a debug picture drawn over every generated frame (recordSynth / recordSynthBlur / record) as the LAST write to
+    // debugView (see DebugView; 0..4, anything above is refused): a debug picture drawn over every generated frame (recordSynth / recordSynthBlur / record) as the LAST write to
     // `out`, after the synthesis and the UI patch (a blur window: once, over the average): it shows what is really shown plus the tint; out stays GENERAL and the final barrier
     // is the one of every record. Off = the default records nothing, creates nothing, takes no descriptor set. Runtime: setSettings() at any time (no reconfigure, no estimate
     // dropped), from the next record; the first time a view is on, setSettings() creates its pipelines (no GPU wait; false if that fails or this build lacks them: nothing changes),

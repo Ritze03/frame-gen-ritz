@@ -5,7 +5,9 @@
 // no thread of it writes:
 //   iter 0: hold = share of the cell's flow px with screen-fixed evidence >= TN_E, renewed only while the scene moves (persistent)
 //   iter 1: closed = the hold with what it encloses (held cells within 10 to the left, right, above and below: the moving inside of a radar or a panel)
-//   iter 2: the weight of the turn from the closed hold; cell (0, 0) also the centre amplitude, from the plain hold
+//           cell (0, 0) also the centre amplitude, from the plain hold, and at a scene cut (v3_decide's, behind the barrier) the fit's valid word = 0
+//   iter 2: the weight of the turn from the closed hold, without the held cells inside the centre disc (tnHeld, with the amplitude)
+#define V3_RO readonly   // ax: G_MODE
 #include "common.glsl"
 #include "v3_common.glsl"
 #include "v4_common.glsl"
@@ -40,19 +42,23 @@ void main() {
             if (g.y + k < pc.gh) d = max(d, cellAt(TN_HOLD, g.x, g.y + k));
         }
         vb[pc.lw + TN_CLOSED + i] = floatBitsToUint(max(cellAt(TN_HOLD, g.x, g.y), min(min(l, r), min(u, d))));
-    } else {
-        const float R = TN_RAMP * float(pc.W) / float(c * pc.fscale);
-        const int r = int(ceil(R)) + 1;
-        float w = 1.0;
-        for (int y = max(g.y - r, 0); y <= min(g.y + r, pc.gh - 1); y++)
-            for (int x = max(g.x - r, 0); x <= min(g.x + r, pc.gw - 1); x++)
-                w = min(w, tnCell(cellAt(TN_CLOSED, x, y), length(vec2(x - g.x, y - g.y)), R));
-        vb[pc.lw + TN_W + i] = floatBitsToUint(clamp(w, 0.0, 1.0));
         if (i != 0) return;
+        if (ax[gOff() + G_MODE] != 0u) vb[pc.lw] = 0u;   // a scene cut: no fit
         float sum = 0.0, n = 0.0;
         for (int y = 0; y < pc.gh; y++)
             for (int x = 0; x < pc.gw; x++)
                 if (distance((vec2(x, y) + 0.5) * float(c * pc.fscale), 0.5 * vec2(pc.W, pc.H)) <= 0.06 * float(pc.W)) { sum += cellAt(TN_HOLD, x, y); n += 1.0; }
         vb[pc.lw + TN_AMP] = floatBitsToUint(1.0 - smoothstep(0.5, 0.85, sum / max(n, 1.0)));
+    } else {
+        const float R = TN_RAMP * float(pc.W) / float(c * pc.fscale);
+        const int r = int(ceil(R)) + 1;
+        const float amp = uintBitsToFloat(vb[pc.lw + TN_AMP]);
+        float w = 1.0;
+        for (int y = max(g.y - r, 0); y <= min(g.y + r, pc.gh - 1); y++)
+            for (int x = max(g.x - r, 0); x <= min(g.x + r, pc.gw - 1); x++) {
+                const vec2 X = (vec2(x, y) + 0.5) * float(c * pc.fscale) - 0.5 * vec2(pc.W, pc.H);
+                w = min(w, tnCell(tnHeld(cellAt(TN_CLOSED, x, y), X, float(pc.W), amp), length(vec2(x - g.x, y - g.y)), R));
+            }
+        vb[pc.lw + TN_W + i] = floatBitsToUint(clamp(w, 0.0, 1.0));
     }
 }
