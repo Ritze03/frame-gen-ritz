@@ -3,7 +3,8 @@
 // The mouse turn (v4_turn.glsl): what stands still on the screen, per cell of the flow grid, at the end of V4's estimate while the turn is on. pc.lw = the
 // region's offset, pc.lvl = c (cell side, flow px), pc.gw x pc.gh cells. Three steps with a barrier after each, one cell per thread; a step reads only words
 // no thread of it writes:
-//   iter 0: hold = share of the cell's flow px with screen-fixed evidence >= TN_E, renewed only while the scene moves (persistent)
+//   iter 0: hold = share of the cell's flow px with screen-fixed evidence >= TN_E whose own motion (FF[0]) is shorter than TN_STILL x the camera's at the
+//           cell's centre, renewed only while the scene moves (persistent)
 //   iter 1: closed = the hold with what it encloses (held cells within 10 to the left, right, above and below: the moving inside of a radar or a panel)
 //           cell (0, 0) also the centre amplitude, from the plain hold, and at a scene cut (v3_decide's, behind the barrier) the fit's valid word = 0
 //   iter 2: the weight of the turn from the closed hold, without the held cells inside the centre disc (tnHeld, with the amplitude)
@@ -23,13 +24,17 @@ void main() {
     if (pc.iter == 0) {
         if (vb[K_OK] == 0u || !v4CurOk(1)) return;
         const vec2 mid = vec2(g * c) + 0.5 * float(c - 1);
-        if (!(length(v4Cam(K_CUR + 9, mid)) * float(pc.fscale) > 4.0)) return;
+        const float cam = length(v4Cam(K_CUR + 9, mid));   // flow px
+        if (!(cam * float(pc.fscale) > 4.0)) return;
         const ivec2 lo = g * c, hi = min(lo + c, ivec2(pc.fw, pc.fh));
         const int slot = int(vb[K_SLOT]);
         int n = 0;
         for (int y = lo.y; y < hi.y; y++)
-            for (int x = lo.x; x < hi.x; x++)
-                if (v4MemFixedAt(true, slot, ivec2(x, y)) >= TN_E) n++;
+            for (int x = lo.x; x < hi.x; x++) {
+                if (!(v4MemFixedAt(true, slot, ivec2(x, y)) >= TN_E)) continue;
+                const int ff = pc.fdOff + 4 * pc.fw * pc.fh + 2 * (y * pc.fw + x);   // FF[0]
+                if (length(vec2(fl[ff], fl[ff + 1])) < TN_STILL * cam) n++;   // (false for NaN)
+            }
         const float now = smoothstep(0.06, 0.15, float(n) / float(max((hi.x - lo.x) * (hi.y - lo.y), 1)));
         const float hold = cellAt(TN_HOLD, g.x, g.y);
         vb[pc.lw + TN_HOLD + i] = floatBitsToUint(mix(hold, now, now > hold ? 0.5 : 0.1));
