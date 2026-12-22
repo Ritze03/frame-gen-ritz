@@ -2,9 +2,10 @@
 #extension GL_GOOGLE_include_directive : require
 // The mouse turn (v4_turn.glsl): the finished generated frame (texPrev), turned as a whole by what the mouse did since, into outImg. Nothing is decided per
 // pixel but the pasted CrosshairV2 pixels (curr's mask urC): the sure ones (the "sure" bytes, v4_sure.comp) are curr's pixel at their place and are not sampled
-// from; the others are curr's pixel only where the weight of the turn is below 0.25.
+// from; the others are curr's pixel only where nothing turns (tnShare 0).
 // Full resolution, 8x8 threads.
 #define V4   // ui_reject.glsl: urC
+#define TN_MARCH
 #include "common.glsl"
 #include "v4_turn.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -82,7 +83,12 @@ vec3 colourAt(vec2 q) {
     }
     return bil(q).rgb;
 }
-float cellW(int x, int y) { return uintBitsToFloat(vb[pc.off + TN_W + clamp(y, 0, pc.gh - 1) * pc.gw + clamp(x, 0, pc.gw - 1)]); }
+vec2 fieldAt(int x, int y) { return unpackHalf2x16(vb[pc.off + TN_FIELD + clamp(y, 0, pc.gh - 1) * pc.gw + clamp(x, 0, pc.gw - 1)]); }
+vec2 tnField(vec2 p) {
+    const vec2 u = (p + 0.5) / float(pc.cell) - 0.5, f = fract(u);
+    const ivec2 i = ivec2(floor(u));
+    return mix(mix(fieldAt(i.x, i.y), fieldAt(i.x + 1, i.y), f.x), mix(fieldAt(i.x, i.y + 1), fieldAt(i.x + 1, i.y + 1), f.x), f.y);
+}
 
 void main() {
     const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
@@ -95,15 +101,10 @@ void main() {
     if (sureAt(p)) {
         o = vec4(texelFetch(texCurr, p, 0).rgb, texelFetch(texPrev, p, 0).a);
     } else {
-        const vec2 u = (vec2(p) + 0.5) / float(pc.cell) - 0.5;
-        const ivec2 i = ivec2(floor(u));
-        const vec2 f = u - vec2(i);
-        const float cw = mix(mix(cellW(i.x, i.y), cellW(i.x + 1, i.y), f.x), mix(cellW(i.x, i.y + 1), cellW(i.x + 1, i.y + 1), f.x), f.y);
-        const vec3 m = tnMap(vec2(p), vec2(pc.W, pc.H), tnCap(pc.d, float(pc.W), pc.f), pc.f, cw, uintBitsToFloat(vb[pc.off + TN_AMP]));
+        const vec3 m = tnMap(vec2(p), vec2(pc.W, pc.H), tnCap(pc.d, float(pc.W), pc.f), pc.f, float(pc.cell));
         w = clamp(m.z, 0.0, 1.0);
-        // the cells' hold was learned while the camera moved, so a low weight proves HUD; still scenery that CrosshairV2 marked has a high one and turns
-        if (w < 0.25 && pasted(p)) {
-            w = 0.0;
+        // where nothing turns (a standing part, or nothing learned yet) the pasted pixels are as without the turn; scenery that CrosshairV2 marked elsewhere turns
+        if (w <= 0.0 && pasted(p)) {
             o = vec4(texelFetch(texCurr, p, 0).rgb, texelFetch(texPrev, p, 0).a);
         } else {
             o = vec4(colourAt(m.xy), bil(m.xy).a);

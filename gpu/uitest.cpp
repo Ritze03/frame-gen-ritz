@@ -298,7 +298,9 @@ static bool makeInterp(Interpolator& fg, int W, int H, const Settings& s) {
 }
 
 #ifndef UITEST_NO_MOTION
-struct TurnRun { Turn turn; CameraFit fit{}; };   // (v4TurnCheck) the mouse turn of the last pair's synths; its estimate's camera fit (serial 0: none read)
+// (v4TurnCheck) the mouse turn of the last pair's synths; how far the mouse turned each pair (recordEstimate's pairTurn, by the index of the pair's curr; empty: none,
+// nothing is learned); the last estimate's camera fit (serial 0: none read)
+struct TurnRun { Turn turn; std::function<Turn(int)> pair; CameraFit fit{}; };
 #else
 struct TurnRun;
 #endif
@@ -329,7 +331,12 @@ static Result runSequence(const Scene& sc, const Settings& s, bool explicitObser
         if (f > 0) {
             Img& prv = ring[(f - 1) % 4];
             bool last = f == sc.NF - 1;
-            if (!fg.recordEstimate(cb, prv.view, cur.view)) { fprintf(stderr, "estimate failed\n"); exit(1); }
+#ifndef UITEST_NO_MOTION
+            const bool est = fg.recordEstimate(cb, prv.view, cur.view, tr && tr->pair ? tr->pair(f) : Turn{});
+#else
+            const bool est = fg.recordEstimate(cb, prv.view, cur.view);
+#endif
+            if (!est) { fprintf(stderr, "estimate failed\n"); exit(1); }
 #ifndef UITEST_NO_MOTION
             if (last && tr) {
                 if (!fg.recordSynth(cb, prv.view, cur.view, outs[0].view, 0.5f, tr->turn) || !fg.recordSynth(cb, prv.view, cur.view, outs[1].view, 0.25f, tr->turn)) { fprintf(stderr, "turned synth failed\n"); exit(1); }
@@ -1052,15 +1059,16 @@ static std::vector<uint8_t> turnPicture(const std::vector<uint8_t>& src, int sw,
 }
 
 // A camera that TURNS over one big texture (14 px to the side, 6 px down per frame at the centre, f = 2/3 H) with, still on top, the 5x5 crosshair of
-// v4CrosshairCheck, the HUD box and a textured 300x250 block in the lower right corner (the "weapon"). The turn is given to the last pair's synths.
+// v4CrosshairCheck, the HUD box and a textured 300x250 block in the lower right corner (the "weapon"). The turn is given to the last pair's synths, every pair's own
+// turn to its estimate (from it the library learns what stands).
 // The limits are goals, not measured yet.
 static void v4TurnCheck() {
-    const int W = 1280, H = 960, NF = 16;
+    const int W = 1280, H = 960, NF = 22;   // 21 pairs x 15.2 px = 0.25 W of turning (all is learned from 0.175 W on)
     const double f = 2.0 / 3.0 * H;
     printf("\nV4, mouse turn (%dx%d, %d frames):\n", W, H, NF);
     const int oldPanX = kPanX, oldPanY = kPanY;
     kPanX = kPanY = 0;   // (no panning: the pictures below the UI come from Scene::plain)
-    const int TW = 2048, TH = 1536;
+    const int TW = 2560, TH = 1792;   // (the first and the last view, turned by 10.5 steps, reach 1140 and 796 px from the centre)
     Scene tex(TW, TH, 0, 0, 0, 7, 0), grain = tex;   // its background = the texture: smooth noise
     ghostBackground(grain, 2);                        // ... and with fine grain (what CrosshairV2 takes for UI while it stands still)
     Scene sc(W, H, NF, 0, 0, 7, 0);
@@ -1097,17 +1105,21 @@ static void v4TurnCheck() {
     on.mouseTurn = true;
     const auto real = sc.frame(NF - 1);
     const Turn tn{20.0f, -8.0f};
+    const auto pans = [](Turn d) { return std::function<Turn(int)>([d](int) { return d; }); };
+    const auto pan = pans({14.0f, 6.0f});   // the main scene's own pair turn
 
     // a. no turn = the setting off
     {
-        TurnRun z;
+        TurnRun z{{}, pan};
         const Result a = runSequence(sc, off, true, nullptr), b = runSequence(sc, on, true, nullptr, nullptr, false, &z);
         expect(a.out[0] == b.out[0] && a.out[1] == b.out[1], "turn: mouseTurn on with turn (0, 0) gives the bytes of mouseTurn off");
     }
     // b. without UI: at the centre the turned picture is the unturned one, rotated by the turn
+    TurnRun still{{}, pan};
+    const Result unturned = runSequence(sn, on, true, nullptr, nullptr, false, &still);   // without UI, turn (0, 0)
     {
-        TurnRun z, t{tn};
-        const Result u = runSequence(sn, on, true, nullptr, nullptr, false, &z), r = runSequence(sn, on, true, nullptr, nullptr, false, &t);
+        TurnRun t{tn, pan};
+        const Result &u = unturned, r = runSequence(sn, on, true, nullptr, nullptr, false, &t);
         const double d = std::hypot((double)tn.x, (double)tn.y);
         const auto want = turnPicture(u.out[0], W, H, W, H, f, tn.x / d, tn.y / d, d / f), anti = turnPicture(u.out[0], W, H, W, H, f, tn.x / d, tn.y / d, -d / f);
         double m = 0, ma = 0;
@@ -1129,7 +1141,7 @@ static void v4TurnCheck() {
     }
     // c. - e. with the UI
     {
-        TurnRun t{tn}, tb{tn};
+        TurnRun t{tn, pan}, tb{tn, pan};
         const Result r = runSequence(sc, on, true, nullptr, nullptr, false, &t), ref = runSequence(sn, on, true, nullptr, nullptr, false, &tb);
         size_t xhBad = 0, hudBad = 0, wpBad = 0, art = 0;
         for (int k = 0; k < 2; k++)
@@ -1155,21 +1167,53 @@ static void v4TurnCheck() {
         const double err = std::hypot(cf.shiftPx[0] - 14.0, cf.shiftPx[1] - 6.0);
         printf(" camera fit: valid %d, %.2f, %.2f (truth 14, 6)\n", (int)cf.valid, cf.shiftPx[0], cf.shiftPx[1]);
         expect(cf.serial != 0 && cf.valid && err <= 0.03 * len + 0.3, "turn: readCameraFit of the last pair is valid and within 3 % + 0.3 px");
+
+        // Scenery beside a standing part turns at full speed. The content moves right and up, so left of a block it slides under it: the pictures with and
+        // without UI must agree right up to it. Between two blocks 144 px apart: in the half of the gap on the right block's side (the other half is stretched).
+        auto band = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int x0, int x1) {   // mean difference, middle of the weapon block's height
+            double sum = 0;
+            size_t n = 0;
+            for (int y = wy + 75; y < wy + 175; y++)
+                for (int x = x0; x < x1; x++)
+                    for (int c = 0; c < 3; c++, n++) sum += std::abs((int)a[((size_t)y * W + x) * 4 + c] - (int)b[((size_t)y * W + x) * 4 + c]);
+            return sum / (double)n;
+        };
+        Scene sg = sc;   // with a second block left of the weapon
+        for (int y = wy + 40; y < wy + 210; y++)
+            for (int x = wx - 204; x < wx - 144; x++) {
+                const size_t i = (size_t)y * W + x;
+                const float v = 40.0f + 130.0f * vnoise(x, y, 14, 203) + 50.0f * vnoise(x, y, 4, 204);
+                sg.ui[i] = 4;
+                uint8_t* p = &sg.uiCol[i * 4];
+                p[0] = (uint8_t)(v * 0.6f); p[1] = (uint8_t)(v * 0.85f); p[2] = (uint8_t)v; p[3] = 255;
+            }
+        TurnRun tg{tn, pan};
+        const Result two = runSequence(sg, on, true, nullptr, nullptr, false, &tg);
+        const struct { const char* name; const Result* with; int x0, x1; } beside[2] = {
+            {"beside the weapon block", &r, wx - 44, wx - 14}, {"between two blocks", &two, wx - 72, wx - 14}};
+        for (const auto& k : beside) {
+            const double d = band(k.with->out[0], ref.out[0], k.x0, k.x1), turns = band(ref.out[0], unturned.out[0], k.x0, k.x1);
+            printf(" turn (20, -8) %s: mean difference to the run without UI %.2f, the turn itself changes %.2f\n", k.name, d, turns);
+            expect(d <= 3.0 && turns >= 3.0 * d, (std::string("turn: scenery ") + k.name + " turns at full speed (<= 3 levels; the control at least 3 times that)").c_str());
+        }
     }
-    // f. still for 10 frames, then 11 px per frame: the scenery in a 48 px box that counted as UI is not pasted at its old place
+    // f. still for 10 frames, then 11 px per frame: the scenery in a 48 px box that counted as UI is not pasted at its old place. Before that the camera turns
+    // 8 frames to one side and 8 back (20 px each: 0.25 W), or nothing would be learned and nothing turn
     for (int moving : {1, 3, 6}) {
-        const int nf = 10 + moving;
-        const double st = std::atan(11.0 / f);
+        const int pre = 16, rest = pre + 9;   // rest: the last still frame
+        const int nf = rest + 1 + moving;
+        const double st = std::atan(11.0 / f), ps = std::atan(20.0 / f);
         Scene m = sc;
         m.NF = nf;
-        m.plain = [&](double t) { return turnPicture(grain.bg, TW, TH, W, H, f, 1.0, 0.0, std::max(t - 9.0, 0.0) * st); };
+        m.plain = [&](double t) { return turnPicture(grain.bg, TW, TH, W, H, f, 1.0, 0.0, std::max(std::min(t, pre - t), 0.0) * ps + std::max(t - rest, 0.0) * st); };
+        const std::function<Turn(int)> pair = [&](int k) { return Turn{k <= pre / 2 ? 20.0f : k <= pre ? -20.0f : k <= rest ? 0.0f : 11.0f, 0.0f}; };
         Scene mn = m;
         std::fill(mn.ui.begin(), mn.ui.end(), 0);
         Settings s = on;
         s.uiBoxWidth = s.uiBoxHeight = 48;
         Settings plainS = s;
         plainS.uiProtection = UiProtection::Off;
-        TurnRun t{Turn{20.0f, 0.0f}}, tb = t;
+        TurnRun t{Turn{20.0f, 0.0f}, pair}, tb = t;
         const Result r = runSequence(m, s, true, nullptr, nullptr, false, &t), ref = runSequence(mn, plainS, true, nullptr, nullptr, false, &tb);
         double sum = 0;
         size_t n = 0;
@@ -1268,7 +1312,7 @@ static void v4TurnCheck() {
         view.debugView = DebugView::Held;
         double all = 0, hud = 0, wpn = 0;
         for (const Scene* s : {(const Scene*)&shn, (const Scene*)&sh}) {
-            TurnRun a{Turn{0.0f, 0.0f}}, b = a;
+            TurnRun a{Turn{0.0f, 0.0f}, pans({-45.0f, 0.0f})}, b = a;   // (t + 1: the azimuth at a place grows by 45 / f, the content moves left)
             const Result pa = runSequence(*s, on, true, nullptr, nullptr, false, &a), pb = runSequence(*s, view, true, nullptr, nullptr, false, &b);
             auto held = [&](int x0, int y0, int x1, int y1) {   // mean held share: the view draws red over the picture by 0.5 (1 - w)
                 double sum = 0;

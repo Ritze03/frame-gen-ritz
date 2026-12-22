@@ -1449,7 +1449,7 @@ namespace framegen::pacing
 			float turnX = 0.0f;
 			float turnY = 0.0f;
 			// How far the mouse moved the content between the pair's two frames, same units (0, 0:
-			// no pair, or no turn in play). For framegen::recordEstimate of that pair.
+			// no pair, or no turn in play). For recordEstimate of the decision's pair (without it nothing turns).
 			float pairTurnX = 0.0f;
 			float pairTurnY = 0.0f;
 		};

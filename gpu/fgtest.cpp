@@ -1,5 +1,5 @@
 // fgtest: runs framegen::Interpolator on raw RGBA8 frame pairs and/or benchmarks it.
-//   fgtest [--bgra] [--format F] [--split] [--t T1,T2,..] [--bench N [--mult M]] [--set k=v,..] [--then k=v,..] [--stats] [--window N] [--turn dx,dy] [--record-only]
+//   fgtest [--bgra] [--format F] [--split] [--t T1,T2,..] [--bench N [--mult M]] [--set k=v,..] [--then k=v,..] [--stats] [--window N] [--turn dx,dy] [--pair-turn dx,dy] [--record-only]
 //          [--dump DIR] W H prev.rgba curr.rgba out.rgba [prev curr out ...]
 // Files are tightly packed RGBA8, W*H*4 bytes. --t: generated times (default 0.5). With one t and no --split
 // each pair uses record(t); otherwise recordEstimate once + recordSynth per t, each into its own output
@@ -27,6 +27,8 @@
 // (Interpolator::v3BlendActive(): 1 = the learned-blend build runs under the settings).
 // --turn dx,dy: the mouse turn (framegen::Turn, full-res px) on every synth (estimate + recordSynth, as --split); needs --set mouseTurn=1,algo=v4. With it, or
 // with mouseTurn=1, --stats also prints "TURNFIT <pair> <serial> <valid> <dx> <dy>" (Interpolator::readCameraFit).
+// --pair-turn dx,dy: how far the mouse turned every pair's content prev -> curr (recordEstimate's pairTurn, full-res px; roughly right is enough): from it the
+// library learns what stands on the screen. Without it nothing turns.
 // --window N: destroy + init the Interpolator before every N-th pair (pair 0, N, 2N, ..): independent windows of consecutive
 // pairs in one call, no state carried across (bench/score; UI protection warms up again per window). Neither changes any output.
 // --dump DIR (created if missing): after each pair write DIR/pair_NNNN.fgmaps (Interpolator::recordDebugMaps, read-only, output unchanged): a 64-byte
@@ -424,8 +426,8 @@ int main(int argc, char** argv) {
     int bench = 0, mult = 2;
     bool split = false, stats = false, marker = false, recordOnly = false;
     size_t nRecorded = 0;   // --record-only
-    framegen::Turn turn;   // --turn
-    bool turnGiven = false;
+    framegen::Turn turn, pairTurn;   // --turn, --pair-turn
+    bool turnGiven = false, pairGiven = false;
     uint32_t fitSerial = 0;
     framegen::Settings initS;
     bool haveInit = false;
@@ -457,6 +459,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--mult") && i + 1 < argc) mult = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--split")) split = true;
         else if (!strcmp(argv[i], "--turn") && i + 1 < argc) { if (sscanf(argv[++i], "%f,%f", &turn.x, &turn.y) != 2) { fprintf(stderr, "--turn dx,dy\n"); return 2; } turnGiven = true; }
+        else if (!strcmp(argv[i], "--pair-turn") && i + 1 < argc) { if (sscanf(argv[++i], "%f,%f", &pairTurn.x, &pairTurn.y) != 2) { fprintf(stderr, "--pair-turn dx,dy\n"); return 2; } pairGiven = true; }
         else if (!strcmp(argv[i], "--stats")) stats = true;
         else if (!strcmp(argv[i], "--record-only")) recordOnly = true;
         else if (!strcmp(argv[i], "--init") && i + 1 < argc) { haveInit = true; if (!parseSettings(argv[++i], initS)) return 2; }   // task 107: the settings init() gets (a host that starts as V1 and switches with setSettings); the --set / --seq states apply on top before the pairs
@@ -782,10 +785,10 @@ int main(int argc, char** argv) {
             if (!fg.setSettings(setB)) { fprintf(stderr, "setSettings failed (invalid or structural --then?)\n"); return 1; }
             if (!fg.record(cb, prev.fr(), curr.fr(), outs[1].fr(), tcur[0])) { fprintf(stderr, "fg.record failed\n"); return 1; }
             fg.setSettings(setA);   // the next pair starts from A again
-        } else if (tcur.size() == 1 && !split && !turnGiven) {
+        } else if (tcur.size() == 1 && !split && !turnGiven && !pairGiven) {
             if (!fg.record(cb, prev.fr(), curr.fr(), out.fr(), tcur[0])) { fprintf(stderr, "fg.record failed\n"); return 1; }
         } else {
-            if (!fg.recordEstimate(cb, prev.fr(), curr.fr())) { fprintf(stderr, "fg.recordEstimate failed\n"); return 1; }
+            if (!fg.recordEstimate(cb, prev.fr(), curr.fr(), pairTurn)) { fprintf(stderr, "fg.recordEstimate failed\n"); return 1; }
             for (size_t k = 0; k < tcur.size(); k++)
                 if (!fg.recordSynth(cb, prev.fr(), curr.fr(), outs[k].fr(), tcur[k], turn)) { fprintf(stderr, "fg.recordSynth failed\n"); return 1; }
         }
@@ -895,8 +898,8 @@ int main(int argc, char** argv) {
 
     // one real pair: 2x = record(0.5); M x = recordEstimate + M-1 recordSynth at k/M into distinct outputs
     auto pair = [&]() -> bool {   // the last pair's frames (with UI protection: observed)
-        if (mult <= 2 && !turnGiven) return fg.record(cb, P->fr(), C->fr(), out.fr());
-        if (!fg.recordEstimate(cb, P->fr(), C->fr())) return false;
+        if (mult <= 2 && !turnGiven && !pairGiven) return fg.record(cb, P->fr(), C->fr(), out.fr());
+        if (!fg.recordEstimate(cb, P->fr(), C->fr(), pairTurn)) return false;
         for (int k = 1; k < std::max(mult, 2); k++)
             if (!fg.recordSynth(cb, P->fr(), C->fr(), outs[k - 1].fr(), (float)k / std::max(mult, 2), turn)) return false;
         return true;
