@@ -432,8 +432,9 @@ bool readCameraFit(CameraFit& out, uint32_t after = 0);
 
 ```cpp
 struct MouseEvent { Ns tNs = 0; float dx = 0.0f, dy = 0.0f; };   // raw counts; tNs on the clock of Inputs::now
-Inputs:   bool mouseTurn = false; const MouseEvent *mouse = nullptr; int mouseCount = 0; bool pointerCaptured = false; float mouseCatchUp = 0.0f;
+Inputs:   bool mouseTurn = false; const MouseEvent *mouse = nullptr; int mouseCount = 0; bool pointerCaptured = false; float mouseCatchUp = 0.0f; float mouseAmount = 1.0f;
 Decision: float turnX = 0.0f, turnY = 0.0f;   // pass on as framegen::Turn (0, 0 = no turn)
+          float pairTurnX = 0.0f, pairTurnY = 0.0f;   // not for the host to use yet: ignore
 void Pacer::OnCameraFit( uint64_t ulPrevId, uint64_t ulCurrId, float flShiftX, float flShiftY, bool bValid );
 Report:   bool mouseReady; float mouseStrength, mouseGain, mouseLagMs, mouseMatch, mouseTurnPx; uint32_t mouseFits;
 ```
@@ -441,18 +442,21 @@ Report:   bool mouseReady; float mouseStrength, mouseGain, mouseLagMs, mouseMatc
 - **Events.** `dx` is positive to the right, `dy` positive downwards (raw relative motion). Hand over at EVERY `OnPaint` what arrived since the last one, also on paints that end up skipped.
 - **`pointerCaptured`**: the game hides its cursor and no overlay is open. Do not ask for a pointer lock on top of it. While not captured, events are dropped.
 - **`mouseCatchUp`** 0..1 (default 0): how much of the game's own lag is removed on top of frame generation's delay. A host's slider should start at 1: at high frame rates generation adds only a few ms.
+- **`mouseAmount`** 0..1 (default 1): how much of the turn is shown; the host computes it. 0 = the decisions are those without the feature, but it keeps calibrating. A change is followed over the fade times below, never as a jump. A value that is not finite counts as 0. For a strength that follows the frame rate, for example `clamp((fps - 60) / 35, 0, 1)` with `fps` smoothed over about half a second (nothing at 60 fps, all of it from 95 fps).
+- **`Decision::pairTurnX` / `pairTurnY`**: how far the mouse moved the content between the frames of the decision's pair, in the units of `turnX` / `turnY`, whatever `mouseAmount` above 0 is (0, 0: no pair, or no turn in play). Meant for `recordEstimate` of the same pair in a later version of the renderer; ignore it until then.
 - **Camera fits.** Hand in every fit, invalid ones too, oldest first. The two ids of a fit must be in order and among the last 16 real frames; they need not be neighbours.
-- **Calibration** needs no setting. From the fits it learns the px per count and the game's lag (`gpu/V4.md` section 11). The factor is kept through spectating and menus. A new stream key, a new `FrameFormat` or `Reset()` clears it. When the picture follows the mouse clearly less than the factor predicts (a lowered sensitivity, a slow scope), `mouseReady` goes false until the factor has been learned again.
+- **Calibration** needs no setting. From the fits it learns the px per count and the game's lag, both from how the picture's speed CHANGES with the mouse's, so the player's own steps next to a wall do not switch it off. The lag is kept as a share of the game's frame interval, so it follows a change of the frame rate as soon as the new rate has settled. The factor is kept through spectating and menus. A new stream key, a new `FrameFormat` or `Reset()` clears it.
+- **When the picture does not follow the mouse** `mouseReady` goes false: after about 0.5-1.5 s of a moving mouse while spectating (a mouse that moves only slowly turns about 1 px and may stay on), and likewise when the factor in use is more than about twice too large (a lowered sensitivity, a slow scope), until it has been learned again. A factor that is too small only makes the turn weaker.
 - **Strength.** The turn fades in over 150 ms and out over 100 ms (spectating, a menu, capture lost, calibration not ready). It also fades out when no real frame has come for 500 ms (a loading screen, a freeze), and then the painting ends. After raw real frames (pass-through, real rate, warm-up, video, the first frame after a gap or `Discontinuity()`) it starts again from 0 and fades in.
-- **Decisions.** The one renderer call becomes `recordSynthBlur(prev, curr, out, d.t0, d.t1, {d.turnX, d.turnY})`. Where the real frame would be shown and the turn is at least 0.25 px, it is a synth of the newest pair at t = 0.98 instead. Below that the real frame stays, but painting goes on (`repaintNext`), and an unchanged repeat may come back as `skip`. The same instant with another turn is a new output (`outId`), so caching by `outId` stays right. With `mouseTurn` off, or once the strength is 0 because the calibration is not ready, the pointer is not captured or a menu is up, the decisions are those without the feature.
+- **Decisions.** The one renderer call becomes `recordSynthBlur(prev, curr, out, d.t0, d.t1, {d.turnX, d.turnY})`. Where the real frame would be shown and the turn is at least 0.25 px, it is a synth of the newest pair at t = 0.98 instead. Below that the real frame stays, but painting goes on (`repaintNext`), and an unchanged repeat may come back as `skip`. The same instant with another turn is a new output (`outId`), so caching by `outId` stays right. With `mouseTurn` off, or once the strength is 0 because `mouseAmount` is 0, the calibration is not ready, the pointer is not captured or a menu is up, the decisions are those without the feature.
 
 | `Report` field | meaning |
 |---|---|
 | `mouseReady` | a factor is in use. Stays true through a menu and without capture; spectating can turn it false while the factor is kept |
-| `mouseStrength` | 0..1: whether pictures are being turned now |
+| `mouseStrength` | 0..`mouseAmount`: how much of the turn pictures get now |
 | `mouseGain` | px at the picture's centre per count, the value in use. 0 before calibration, then NEGATIVE (mouse to the right = content to the left). A picture that moves WITH the mouse is never taken into use |
-| `mouseLagMs` | the game's lag in use. 10 before anything is learned |
-| `mouseMatch` | 0..1 (r squared): how well what is being learned explains the picture. Falls to 0 when learning starts afresh |
+| `mouseLagMs` | the game's lag in use. Before anything is learned one frame interval of the game, 10 while that is not known |
+| `mouseMatch` | 0..1 (r squared): how well what is being learned explains the picture's changes of speed. Falls to 0 when learning starts afresh |
 | `mouseTurnPx` | length of the last output's turn, px |
 | `mouseFits` | camera fits used since `Reset()` or the last new stream |
 
