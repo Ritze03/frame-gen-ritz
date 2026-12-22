@@ -16,7 +16,7 @@ layout(set = 0, binding = 11, std430) readonly buffer UiRejA { uint urA[]; };
 layout(set = 0, binding = 12, std430) readonly buffer UiRejC { uint urC[]; };
 
 // Is any pixel of lo..hi (inclusive, frame coordinates) in the mask?
-#define FG_UI_HIT(BUF, NAME, TEST) \
+#define FG_UI_HIT(BUF, NAME) \
 bool NAME(ivec2 lo, ivec2 hi) { \
     uint wh = BUF[2]; \
     if (wh == 0u) return false; \
@@ -27,15 +27,30 @@ bool NAME(ivec2 lo, ivec2 hi) { \
     hi = min(hi - o, sz - 1); \
     for (int y = lo.y; y <= hi.y; y++) \
         for (int x = lo.x; x <= hi.x; x++) \
-            if (((BUF[4 + y * stride + (x >> 2)] >> (8 * (x & 3))) & 255u) TEST) return true; \
+            if (((BUF[4 + y * stride + (x >> 2)] >> (8 * (x & 3))) & 255u) != 0u) return true; \
     return false; \
 }
-FG_UI_HIT(urA, uiHitA, != 0u)
-FG_UI_HIT(urC, uiHitC, != 0u)
+FG_UI_HIT(urA, uiHitA)
+FG_UI_HIT(urC, uiHitC)
+
 #if defined(V4)
-// Byte 255 = confirmed UI and unchanged from prev to curr: it is pasted back, and BOTH frames show the UI there. 64 = confirmed but changed in this pair:
-// scenery taken for UI while the camera stood still and moving off now is such a byte for a few pairs, and keeps its motion.
-FG_UI_HIT(urC, uiPasted, == 255u)
+// The largest mask byte of lo..hi: 0 = not UI (also without a mask: an empty rectangle), 255 = confirmed and unchanged in the frame's own pair (pasted),
+// 64 = confirmed but changed in it: scenery taken for UI while the camera stood still and moving off now is such a byte for a few pairs, and keeps its motion.
+#define FG_UI_BYTE(BUF, NAME) \
+uint NAME(ivec2 lo, ivec2 hi) { \
+    ivec2 o = ivec2(int(BUF[1] & 0xFFFFu), int(BUF[1] >> 16)); \
+    ivec2 sz = ivec2(int(BUF[2] & 0xFFFFu), int(BUF[2] >> 16)); \
+    int stride = int(BUF[3]); \
+    lo = max(lo - o, ivec2(0)); \
+    hi = min(hi - o, sz - 1); \
+    uint m = 0u; \
+    for (int y = lo.y; y <= hi.y; y++) \
+        for (int x = lo.x; x <= hi.x; x++) \
+            m = max(m, (BUF[4 + y * stride + (x >> 2)] >> (8 * (x & 3))) & 255u); \
+    return m; \
+}
+FG_UI_BYTE(urA, uiByteA)
+FG_UI_BYTE(urC, uiByteC)
 #endif
 
 // The pixels a sample at p (pixel-centre coordinates, taken like sampleRGB / sampleYUV: rounded to 1/32 px, bilinear) reads with a
@@ -64,18 +79,20 @@ bool uiRejectHits(vec2 pa, vec2 pc_, out bool ha, out bool hc) {
     hc = uiHitC(lo, hi);
     return ha != hc;
 }
+#if defined(V4)
+void uiTapBytes(vec2 pa, vec2 pc_, out uint ba, out uint bc) {   // each tap's byte in its own frame's mask
+    ivec2 lo, hi;
+    uiFootprint(pa, lo, hi);
+    ba = uiByteA(lo, hi);
+    uiFootprint(pc_, lo, hi);
+    bc = uiByteC(lo, hi);
+}
+#endif
 void uiReject(vec2 pa, vec2 pc_, inout vec3 wa, inout vec3 wc) {
     bool ha, hc;
     if (!uiRejectHits(pa, pc_, ha, hc)) return;
     if (ha) wa = wc; else wc = wa;
 }
-#if defined(V4)
-bool uiTapPasted(vec2 p) {   // does a sample at p read a pasted pixel (curr's mask)?
-    ivec2 lo, hi;
-    uiFootprint(p, lo, hi);
-    return uiPasted(lo, hi);
-}
-#endif
 #ifdef FG_YUV
 void uiRejectC(vec2 pa, vec2 pc_, inout vec2 ca, inout vec2 cc) {
     bool ha, hc;

@@ -109,14 +109,12 @@ void v3Pair(V4_INOUT vec2 pa, V4_INOUT vec2 pc_, bool nearT, out vec3 wa, out ve
 #if defined(V4)
     // both taps on CrosshairV2's pasted UI (a slow motion; the blur's and the smear's shifted sets): neither is the picture, so the pair is taken at the
     // pixel itself, which also keeps the static overlay's veto below away from it
-    bool ha, hc;
-    uiRejectHits(V3_UIP(pa), V3_UIP(pc_), ha, hc);
-    const bool uiBoth = ha && hc;
-    if (uiBoth) {   // both on the mask: the pasted pixels decide, so scenery that moves off (64) keeps its motion
-        ha = uiTapPasted(V3_UIP(pa));
-        hc = uiTapPasted(V3_UIP(pc_));
-        if (ha && hc) pa = pc_ = vec2(gl_GlobalInvocationID.xy);
-    }
+    uint ba, bc;   // each tap's byte in its own frame's mask
+    uiTapBytes(V3_UIP(pa), V3_UIP(pc_), ba, bc);
+    const bool uiBoth = ba != 0u && bc != 0u;
+    const uint ut = uiBoth ? 255u : 1u;   // both on the mask: the pasted pixels decide, so scenery that moves off (64) keeps its motion
+    const bool ha = ba >= ut, hc = bc >= ut;
+    if (ha && hc) pa = pc_ = vec2(gl_GlobalInvocationID.xy);
 #endif
     const vec4 a = V3_TAP(texPrev, texPrevC, pa), c = V3_TAP(texCurr, texCurrC, pc_);
     vec3 ra = a.rgb, rc = c.rgb;

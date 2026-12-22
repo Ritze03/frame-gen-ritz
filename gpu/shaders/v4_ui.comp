@@ -9,8 +9,8 @@
 // has any; none: it stays. Written: raw level 0 of pyr (Y, Cb, Cr) and the level-0 luma (v2_static and v3_hist read it).
 // Dispatch: 8x8 groups over the cells that can be UI, from the mask rectangle's origin (framegen.cpp recordV4Estimate). Only UI cells are written and
 // only clean cells' values are read, so no pass reads a word that another thread may write.
-#define V4   // ui_reject.glsl: uiPasted
-#include "common.glsl"      // luma (0), urC (12: curr's mask), uiPasted
+#define V4   // ui_reject.glsl: uiByteC
+#include "common.glsl"      // luma (0), urC (12: curr's mask), uiByteC
 #include "v3_common.glsl"   // V3PC, pyr (13)
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -19,7 +19,7 @@ shared vec4 sA[T * T], sC[T * T];     // prev / curr: raw (Y, Cb, Cr) of a clean
 
 bool ui(ivec2 q) {   // is one of the pixels fscale q - 1 .. fscale q + fscale pasted in curr's mask?
     const ivec2 p = q * pc.fscale;
-    return uiPasted(p - 1, p + pc.fscale);
+    return uiByteC(p - 1, p + pc.fscale) == 255u;
 }
 
 void main() {
