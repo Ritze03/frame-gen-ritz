@@ -19,8 +19,10 @@ webgl/
   README.md, LAYOUT.md               design docs
   framegen.js                        host. classic script, attaches globalThis.__fg
   nets/e2v5.js, nets/e1v5.js,        the learned estimator's weights (classic scripts, attach __fg.nets[<name>]; §10);
-  nets/e2v4.js, nets/e1v4.js,        vendor all six (e2v5 is the default net, e1v5 the small one: __fg.smallNet)
-  nets/e2v3.js, nets/e1v3.js
+  nets/e2v4.js, nets/e1v4.js,        load those used (e2v5 is the default net, e1v5 the small one: __fg.smallNet)
+  nets/e2v3.js, nets/e1v3.js,
+  nets/g2v2.js, nets/g2v3.js,        the colour and learned-features variants (§10.10, §10.11)
+  nets/m2v2.js, nets/m2v3.js
   shaders/
     common.glsl                      begins with `#version 300 es`
     vert.glsl                        fullscreen-triangle vertex shader, standalone (own #version)
@@ -437,7 +439,7 @@ An opt-in replacement of V1's motion estimate (§3.3 E1–E14) by ml-fg's learne
 unchanged and consumes its output. The porting contract is ml-fg's `export/SPEC.md` (stages 1–7, abbreviated **SP**) with its
 executable reference `export/reference.py` (**REF**); the nets are `e2v5` (width 24, 95,530 weights, the default: e2v4 fine-tuned, identical
 architecture and weight layout), `e1v5` (width 12, 28,330 weights, the small net `__fg.smallNet`: e1v4 fine-tuned, identical
-layout), `e2v4` (width 24, e2v3 fine-tuned), `e1v4` (width 12, e1v3 fine-tuned), `e2v3` (width 24, 95,530 weights) and `e1v3` (width 12, 28,330 weights); the opt-in **colour** variant (`g2v2`, §10.10) is a net whose first conv takes 11 more chroma inputs. Cites are SP sections.
+layout), `e2v4` (width 24, e2v3 fine-tuned), `e1v4` (width 12, e1v3 fine-tuned), `e2v3` (width 24, 95,530 weights) and `e1v3` (width 12, 28,330 weights); the opt-in **colour** variant (`g2v2`, `m2v2`, §10.10) is a net whose first conv takes 11 more chroma inputs, the **learned-features** variant (`g2v3`, `m2v3`, §10.11) one whose first conv takes 13 more feature inputs. Cites are SP sections.
 
 ### 10.1 Contract with V1
 
