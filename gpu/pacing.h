@@ -430,6 +430,9 @@ namespace framegen::pacing
 	constexpr double  kMouseMemory    = 8.0;
 	constexpr double  kMouseLagSwitch = 0.9;    // a new lag's mismatch must be below this share of the current one's
 	constexpr double  kMouseReadyInfo = 2.5;
+	constexpr double  kMouseRival     = 4.0;    // another lag is ruled out when its mismatch (+ kMouseRivalFit) is
+	constexpr double  kMouseRivalFit  = 0.02;   // exp( kMouseRival / information ) times the best one's (+ the same)
+	constexpr double  kMouseRivalGain = 1.3;    // one that is not must give the same factor within this, less than a frame interval away
 	constexpr double  kMouseReady     = 0.8;    // match (r squared) to go into use,
 	constexpr double  kMouseAgain     = 0.85;   // and to replace a factor that was in use
 	constexpr double  kMouseLost      = 0.5;    // below this the estimate starts afresh
@@ -910,7 +913,8 @@ namespace framegen::pacing
 	// N(x): the summed counts up to x; k: px at the picture's centre per count; L: the game's lag;
 	// A, B: the pair's arrivals; T: the instant the shown view is of; strength: 0 .. the host's
 	// amount. This class keeps N and T and learns k and L from the renderer's camera fits. L is
-	// kept in candidate steps, which are a share of the game's frame interval.
+	// kept in candidate steps, which are a share of the game's frame interval. What is learned
+	// survives Pacer::Reset(); another stream or format forgets it.
 	class MouseTurn
 	{
 	public:
@@ -987,6 +991,14 @@ namespace framegen::pacing
 			m_nArr = 0;
 			m_bBlock = false;
 			m_bTimed = false;
+		}
+
+		// Switched off for a while: nothing reaches across the gap, the turn fades in again, what was learned stays.
+		void Pause()
+		{
+			Cut();
+			Raw();
+			m_nFrom = INT64_MAX;            // the motion in between never came
 		}
 
 		// Another game.
@@ -1277,7 +1289,7 @@ namespace framegen::pacing
 			const bool bFar = m.k != 0.0 && !( e.k / m.k > 0.5 && e.k / m.k < 2.0 );
 			if ( e.info >= kMouseReadyInfo && Match() < kMouseLost )
 				Restart();                         // that motion was not the mouse
-			else if ( e.info >= ( bFar ? 2.0 : 1.0 ) * kMouseReadyInfo && e.k < 0.0 && e.k > -kMouseMaxGain * flWidth && Match() >= ( m.k != 0.0 && !m.bReady ? kMouseAgain : kMouseReady ) )
+			else if ( e.info >= ( bFar ? 2.0 : 1.0 ) * kMouseReadyInfo && e.k < 0.0 && e.k > -kMouseMaxGain * flWidth && Match() >= ( m.k != 0.0 && !m.bReady ? kMouseAgain : kMouseReady ) && Settled() )
 			{
 				if ( !m.bReady )
 					m.flFollow = kMouseFollow;
@@ -1300,6 +1312,23 @@ namespace framegen::pacing
 			m.vyy = lv * m.vyy + w * p * p;
 			if ( m.vyy >= kMouseInvertMin )
 				m.bInverted = m.vxy < -kMouseInverted * m.vyy;
+		}
+
+		// Is the lag settled? Every lag that explains the changes about as well as the one taken must lie near it and give about the same
+		// factor: a single movement can fit almost any lag, each with a factor of its own.
+		bool Settled() const
+		{
+			const Estimate &e = m_Cal.est;
+			const double r = ( 1.0 - e.Match( e.nLag ) + kMouseRivalFit ) * std::exp( kMouseRival / e.info );
+			for ( int c = 0; c < kMouseLags; c++ )
+			{
+				if ( 1.0 - e.Match( c ) + kMouseRivalFit >= r )
+					continue;
+				const double k = e.sxx[ c ] > 0.0 ? e.sxy[ c ] / e.sxx[ c ] / e.k : 0.0;
+				if ( std::abs( c - e.nLag ) > kMouseLagsPer || k > kMouseRivalGain || k < 1.0 / kMouseRivalGain )
+					return false;
+			}
+			return true;
 		}
 
 		// The estimate starts afresh; what is in use stays.
@@ -1494,7 +1523,7 @@ namespace framegen::pacing
 			// The mouse turn: calibrated, its strength (0 .. mouseAmount), the learned px per count
 			// and lag, how well what is being learned explains the picture's changes of speed
 			// (r squared), the last output's turn and
-			// the camera fits used since Reset() or the last new stream or format.
+			// the camera fits used since the last new stream or format.
 			bool   mouseReady = false;
 			float  mouseStrength = 0.0f;
 			float  mouseGain = 0.0f;
@@ -1517,11 +1546,18 @@ namespace framegen::pacing
 			return in.pauseAtRefresh || !in.canExceedRefresh;
 		}
 
-		// Forget everything (frame generation was switched off/on, or a new
-		// session). The next paint is "untracked" and starts clean.
+		// Frame generation was switched off/on, or a new session: forget everything,
+		// the next paint is "untracked" and starts clean. Only what the mouse turn
+		// has learned stays: it is mostly the same game that goes on (OnArrival()
+		// forgets it if not).
 		void Reset()
 		{
-			*this = Pacer();
+			Pacer fresh;
+			fresh.m_Mouse = m_Mouse;
+			fresh.m_Mouse.Pause();
+			fresh.m_ulStreamKey = m_ulStreamKey;
+			fresh.m_Format = m_Format;
+			*this = fresh;
 		}
 
 		// The real frames cannot take part right now (a fade, a menu on top, no
@@ -1597,11 +1633,13 @@ namespace framegen::pacing
 			}
 			m_Est.SetMinSamples( kMinSamples );
 			m_flLastIntervalMs = 0.0;
-			if ( m_bHaveStream && ( ulStreamKey != m_ulStreamKey || format != m_Format ) )
+			const bool bOther = ulStreamKey != m_ulStreamKey || format != m_Format;
+			if ( bOther )
+				m_Mouse.Forget();         // (also after a Reset())
+			if ( m_bHaveStream && bOther )
 			{
 				// Another source, or the same one at another size / format.
 				DropHistory( Cause::Stream, true );
-				m_Mouse.Forget();
 			}
 			else if ( m_bHaveArrival && tNs > m_ulLastArrival + m_ulGapNs )
 			{

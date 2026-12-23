@@ -4685,6 +4685,10 @@ namespace
 		double fps = 60.0, mouseHz = 1000.0, seconds = 6.0, refreshHz = 311.0;
 		double paintLeadMs = 0.0, paintJitterMs = 0.0;
 		bool mouseTurn = true, captured = true, feed = true, fits = true, fitsValid = true, skippable = false;
+		double lagMs = kTurnLagMs;              // this game's lag
+		// Switched off in [gapFrom, gapTo): the pacer is not called, the mouse's events of that
+		// span never come, then Reset().
+		double gapFrom = 1e9, gapTo = 1e9;
 		float catchUp = 0.0f;
 		std::function<float( double )> amount;  // Inputs::mouseAmount at time s (none: 1)
 		double fitScale = 1.0;
@@ -4773,7 +4777,7 @@ namespace
 				return double( u >> 8 ) / double( 1u << 23 ) - 1.0;
 			};
 			double next = 0.01, lead = 0.0, lastT = -1e9;
-			bool want = false, forced = false;
+			bool want = false, forced = false, bReset = false;
 			size_t iEv = 1;
 			std::vector<MouseEvent> ev;
 			uint64_t vb = 1;
@@ -4783,15 +4787,24 @@ namespace
 				const double V = double( vb ) / refreshHz;
 				const uint64_t id = arr.size();
 				const double tA = next + ( lateMs ? lateMs( int( id ) ) / 1000.0 : 0.0 );
+				if ( !bReset && std::min( tA, start ) >= gapTo )
+				{
+					bReset = true;
+					pacer.Reset();
+					while ( iEv < cx.size() && double( iEv ) / mouseHz < gapTo )
+						iEv++;
+				}
 				if ( tA <= start && tA < seconds )
 				{
 					arr.push_back( tA );
 					next = tA + ( 1.0 + 0.06 * Rand( uRand ) ) / ( tA >= fps2At ? fps2 : fps );
+					if ( tA >= gapFrom && tA < gapTo )
+						continue;
 					pacer.OnArrival( id, NsOf( tA ), 1, fmt );
 					if ( fits && id >= uint64_t( 3 + fitStep ) && id % uint64_t( fitStep ) == 0 )
 					{
 						const uint64_t prev = id - 2 - uint64_t( fitStep );
-						const double a = arr[ prev ] - kTurnLagMs / 1000.0, b = arr[ id - 2 ] - kTurnLagMs / 1000.0;
+						const double a = arr[ prev ] - lagMs / 1000.0, b = arr[ id - 2 ] - lagMs / 1000.0;
 						const double m = b >= menuFrom && b < menuTo ? 0.0 : fitScale * ( 1.0 + fitNoise * Rand( uRandFit ) );
 						pacer.OnCameraFit( prev, id - 2, float( m * ( CamX( b ) - CamX( a ) ) + Counts( side, b ) - Counts( side, a ) ),
 							float( m * ( CamY( b ) - CamY( a ) ) ), fitsValid && b < fitsInvalidFrom );
@@ -4804,7 +4817,7 @@ namespace
 				const double now = start;
 				vb++;
 				start = double( vb ) / refreshHz - ( paintLeadMs + paintJitterMs * Rand( uRandPaint ) ) / 1000.0;
-				if ( !want && !forced )
+				if ( ( now >= gapFrom && now < gapTo ) || ( !want && !forced ) )
 					continue;
 				ev.clear();
 				for ( ; iEv < cx.size() && double( iEv ) / mouseHz <= now; iEv++ )
@@ -4853,7 +4866,7 @@ namespace
 		// The camera position of the content a decision shows (t of its pair, or the real frame).
 		void Content( const Pacer::Decision &d, double &x, double &y ) const
 		{
-			const double L = kTurnLagMs / 1000.0;
+			const double L = lagMs / 1000.0;
 			if ( d.prevId == 0 )
 			{
 				x = CamX( arr[ d.showId ] - L );
@@ -4943,11 +4956,11 @@ namespace
 		const Pacer::Report &r = g.log.back().r;
 		const double ready = g.ReadyAt(), err = g.ViewError( 3.0 ), back = g.StepBack( 4.1, g.seconds );
 		std::printf( "  [turn] %s %3.0f fps, mouse %4.0f Hz, catch-up %.1f: ready %.2f s, k %+.2f %%, lag %+.1f ms, view error %.2f px, step back %.2f px\n",
-			what, g.fps, g.mouseHz, g.catchUp, ready, 100.0 * ( r.mouseGain / kTurnK - 1.0 ), r.mouseLagMs - kTurnLagMs, err, back );
+			what, g.fps, g.mouseHz, g.catchUp, ready, 100.0 * ( r.mouseGain / kTurnK - 1.0 ), r.mouseLagMs - g.lagMs, err, back );
 		CHECK( ready >= 0.0 );
 		CHECK( ready <= 3.0 );
 		CHECK( std::fabs( r.mouseGain / kTurnK - 1.0 ) < 0.05 );
-		CHECK( std::fabs( r.mouseLagMs - kTurnLagMs ) <= 4.0 );
+		CHECK( std::fabs( r.mouseLagMs - g.lagMs ) <= 4.0 );
 		CHECK( r.mouseMatch > 0.95f );
 		CHECK( r.mouseStrength == 1.0f );
 		CHECK( r.mouseFits > 100u );
@@ -5692,11 +5705,119 @@ TEST_CASE( "turn: what clears the calibration, and fits that name no pair", "[tu
 	CHECK_FALSE( Status().mouseReady );
 	CHECK( Status().mouseGain == 0.0f );
 
-	TurnGame h;
-	h.Run();
-	h.pacer.Reset();
-	Pacer::Inputs in;
-	CHECK_FALSE( h.pacer.TakeStatus( in, 0 ).mouseReady );
+	// Reset() keeps it, at strength 0; then another stream key or format forgets it.
+	const FrameFormat same{ 1280, 960, 87 };
+	for ( int what = 0; what < 3; what++ )
+	{
+		INFO( "what " << what );
+		TurnGame h;
+		h.Run();
+		Pacer::Inputs in;
+		const Pacer::Report a = h.pacer.TakeStatus( in, TurnGame::NsOf( h.seconds ) );
+		REQUIRE( a.mouseReady );
+		h.pacer.Reset();
+		const Pacer::Report b = h.pacer.TakeStatus( in, TurnGame::NsOf( h.seconds ) );
+		CHECK( b.mouseReady );
+		CHECK( b.mouseGain == a.mouseGain );
+		CHECK( b.mouseLagMs == a.mouseLagMs );
+		CHECK( b.mouseStrength == 0.0f );
+		h.pacer.OnArrival( h.arr.size(), TurnGame::NsOf( h.seconds + 2.0 ), what == 1 ? 2 : 1,
+			what == 2 ? FrameFormat{ 1920, 1080, 87 } : same );
+		const Pacer::Report c = h.pacer.TakeStatus( in, TurnGame::NsOf( h.seconds + 2.0 ) );
+		CHECK( c.mouseReady == ( what == 0 ) );
+		CHECK( c.mouseGain == ( what == 0 ? a.mouseGain : 0.0f ) );
+	}
+}
+
+TEST_CASE( "turn: switched off and on again in play: full strength at once, nothing spans the gap", "[turn]" )
+{
+	for ( double fps : { 30.0, 60.0, 155.0, 240.0 } )
+	{
+		INFO( "fps " << fps );
+		TurnGame g;
+		g.fps = fps;
+		g.gapFrom = 4.0;
+		g.gapTo = 6.0;
+		g.seconds = 9.0;
+		g.Run();
+		// The fits used up to the first paint after the gap.
+		uint32_t fits = 0;
+		for ( const TurnGame::Row &r : g.log )
+			if ( r.t >= g.gapTo )
+			{
+				fits = r.r.mouseFits;
+				break;
+			}
+		// The longest turn of play before, the first pair after, full strength, the first fit used.
+		double before = 0.0, after = 0.0, pair = -1.0, full = -1.0, fit = -1.0;
+		bool zero = false, stays = true;
+		for ( const TurnGame::Row &r : g.log )
+		{
+			const double len = std::hypot( r.d.turnX, r.d.turnY );
+			if ( r.t >= 1.0 && r.t < g.gapFrom )
+				before = std::max( before, len );
+			if ( r.t < g.gapTo )
+				continue;
+			if ( pair < 0.0 )
+				zero = zero || r.r.mouseStrength == 0.0f;
+			if ( r.t < g.gapTo + 0.5 )
+				after = std::max( after, len );
+			if ( pair < 0.0 && r.d.prevId != 0 )
+				pair = r.t;
+			if ( full < 0.0 && r.r.mouseStrength == 1.0f )
+				full = r.t;
+			stays = stays && r.r.mouseReady && ( full < 0.0 || r.r.mouseStrength == 1.0f );
+			if ( fit < 0.0 && r.r.mouseFits > fits )
+				fit = r.t;
+		}
+		const double err = g.ViewError( g.gapTo + 0.5 );
+		std::printf( "  [turn] off and on %3.0f fps: full %.2f s after the first pair, turn up to %.1f px (before %.1f), first fit used %.2f s on, view error %.2f px\n",
+			fps, full - pair, after, before, fit - g.gapTo, err );
+		CHECK( fits > 100u );
+		CHECK( zero );
+		CHECK( pair >= 0.0 );
+		CHECK( full >= 0.0 );
+		CHECK( full - pair <= 0.3 );
+		CHECK( stays );
+		CHECK( after <= before );
+		// (A fit reaches 40 candidate steps, 5 frame intervals, back: all of them after the gap.)
+		CHECK( fit - g.gapTo >= std::max( 5.0 / fps, 40 * 0.00125 ) );
+		CHECK( err <= 1.5 );
+		CHECK( std::fabs( g.log.back().r.mouseGain / kTurnK - 1.0 ) < 0.05 );
+	}
+}
+
+TEST_CASE( "turn: one movement alone does not settle the lag", "[turn]" )
+{
+	// A turn that dies away (an exponential, the harness starts in its middle) fits any lag, each with
+	// a factor of its own. Then play.
+	for ( double v0 : { 20000.0, 40000.0 } )
+		for ( double lag : { 2.4, 3.5 } )
+		{
+			INFO( "v0 " << v0 << " lag " << lag );
+			TurnGame g;
+			g.lagMs = lag * 1000.0 / g.fps;
+			g.vx = [v0]( double s ) { return s < 2.0 ? v0 * std::exp( -s / 0.15 ) : PlayX( s ); };
+			g.vy = []( double s ) { return s < 2.0 ? 0.0 : PlayY( s ); };
+			g.seconds = 8.0;
+			g.Run();
+			const double ready = g.ReadyAt();
+			const Pacer::Report &r = g.log.back().r;
+			Pacer::Report first = r;            // as it went into use
+			for ( const TurnGame::Row &row : g.log )
+				if ( row.r.mouseReady )
+				{
+					first = row.r;
+					break;
+				}
+			std::printf( "  [turn] one movement %5.0f px/s, lag %.1f ms: ready %.2f s (k %+.1f %%, lag off by %+.1f ms), at the end k %+.1f %%, lag off by %+.1f ms\n",
+				v0, g.lagMs, ready, 100.0 * ( first.mouseGain / kTurnK - 1.0 ), first.mouseLagMs - g.lagMs,
+				100.0 * ( r.mouseGain / kTurnK - 1.0 ), r.mouseLagMs - g.lagMs );
+			CHECK( ready >= 2.0 );
+			CHECK( ready <= 6.0 );
+			CHECK( std::fabs( r.mouseGain / kTurnK - 1.0 ) < 0.05 );
+			CHECK( std::fabs( r.mouseLagMs - g.lagMs ) <= 4.0 );
+		}
 }
 
 TEST_CASE( "turn: releasing the pointer fades it out in 100 ms; catch-up that is not finite is 0", "[turn]" )
