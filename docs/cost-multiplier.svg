@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="780" height="520" viewBox="0 0 780 520" role="img">
 <title>GPU time per real frame pair at 1080p from 2x to 8x</title>
-<desc>V1: 2x 0.35 ms, 4x 0.51 ms, 8x 0.84 ms; V2 Performance: 2x 0.23 ms, 4x 0.40 ms, 8x 0.75 ms; V2 Quality: 2x 0.33 ms, 4x 0.58 ms, 8x 1.11 ms; V3: 2x 1.12 ms, 4x 1.66 ms, 8x 2.75 ms; V3 Hybrid: 2x 1.20 ms, 4x 1.89 ms, 8x 3.26 ms; V3.5: 2x 1.49 ms, 4x 2.04 ms, 8x 3.11 ms; V3.5 Hybrid: 2x 1.57 ms, 4x 2.25 ms, 8x 3.63 ms; V4.0: 2x 1.01 ms, 4x 1.64 ms, 8x 2.90 ms; V4.0 Hybrid: 2x 1.08 ms, 4x 1.84 ms, 8x 3.37 ms; Learned: 2x 1.38 ms, 4x 1.53 ms, 8x 1.87 ms</desc>
+<desc>V1: 2x 0.35 ms, 4x 0.51 ms, 8x 0.84 ms; V2 Performance: 2x 0.23 ms, 4x 0.40 ms, 8x 0.75 ms; V2 Quality: 2x 0.33 ms, 4x 0.58 ms, 8x 1.11 ms; V3: 2x 1.12 ms, 4x 1.66 ms, 8x 2.75 ms; V3 Hybrid: 2x 1.20 ms, 4x 1.89 ms, 8x 3.26 ms; V3.5: 2x 1.49 ms, 4x 2.04 ms, 8x 3.11 ms; V3.5 Hybrid: 2x 1.57 ms, 4x 2.25 ms, 8x 3.63 ms; V4: 2x 1.01 ms, 4x 1.64 ms, 8x 2.90 ms; V4 Hybrid: 2x 1.08 ms, 4x 1.84 ms, 8x 3.37 ms; Learned: 2x 1.38 ms, 4x 1.53 ms, 8x 1.87 ms</desc>
 <style>
 svg{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:13px}
 .bg{fill:#ffffff}.t{fill:#191919}.m{fill:#666666}.grid{stroke:#e6e6e6;stroke-width:1}
@@ -131,7 +131,7 @@ svg{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:13px}
 <text class="t" x="637.0" y="134.4" text-anchor="start" >V3.5 Hybrid 3.63</text>
 <path class="lead" d="M606 155.1L618 155.1"/>
 <g class="s5 hyb"><path class="line" d="M620 155.1h12"/></g>
-<text class="t" x="637.0" y="159.1" text-anchor="start" >V4.0 Hybrid 3.37</text>
+<text class="t" x="637.0" y="159.1" text-anchor="start" >V4 Hybrid 3.37</text>
 <path class="lead" d="M606 165.2L618 172.1"/>
 <g class="s3 hyb"><path class="line" d="M620 172.1h12"/></g>
 <text class="t" x="637.0" y="176.1" text-anchor="start" >V3 Hybrid 3.26</text>
@@ -140,7 +140,7 @@ svg{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:13px}
 <text class="t" x="637.0" y="193.1" text-anchor="start" >V3.5 3.11</text>
 <path class="lead" d="M606 199.0L618 206.1"/>
 <g class="s5"><path class="line" d="M620 206.1h12"/></g>
-<text class="t" x="637.0" y="210.1" text-anchor="start" >V4.0 2.90</text>
+<text class="t" x="637.0" y="210.1" text-anchor="start" >V4 2.90</text>
 <path class="lead" d="M606 212.8L618 223.1"/>
 <g class="s3"><path class="line" d="M620 223.1h12"/></g>
 <text class="t" x="637.0" y="227.1" text-anchor="start" >V3 2.75</text>

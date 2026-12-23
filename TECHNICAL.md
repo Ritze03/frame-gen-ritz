@@ -80,9 +80,9 @@ V3 with a different motion detection: a texture-weighted camera model, regional 
 
 For V3, V3.5 and V4: the synthesis weights come from a small per-pixel net instead of the hand-written rule. 1 = Fluidity (`kV3BlendFluidity`, smoother in-between motion), 2 = Consistency (`kV3BlendConsistency`, fewest ghost edges and the most stable picture, softer edges, motion looks closer to repeated frames). RGBA8 / BGRA8 and RGB10 only; otherwise, or with `v3DetailSplit` on (V3), the rule is used (`v3BlendActive()`). No re-estimate is needed. The weights are baked in at build time (`gpu/ml/blend/export_glsl.py`); training history is in `blend/`.
 
-### V4.0 (experimental)
+### V4 (experimental)
 
-V3's frame with a different motion core and picture stage: it matches small texture codes, keeps up to three motions per block with error bars, lets unsure blocks lean on their neighbours, on larger areas and on the last pair's motion, decides edges per flow pixel, and blurs only as far as the position error reaches. V4.0 is `v3Blend` 0, V4.0 Hybrid `v3Blend` 1 or 2 (the nets were trained on V3.5's motion). Design: [gpu/V4.md](gpu/V4.md).
+V3's frame with a different motion core and picture stage: it matches small texture codes, keeps up to three motions per block with error bars, lets unsure blocks lean on their neighbours, on larger areas and on the last pair's motion, decides edges per flow pixel, and blurs only as far as the position error reaches. V4 is `v3Blend` 0, V4 Hybrid `v3Blend` 1 or 2 (the nets were trained on V3.5's motion). Design: [gpu/V4.md](gpu/V4.md).
 
 It reads `v3Blend`, `v3Smear` (which also scales its own blur), `v3OcclSoft`, `v3Unsure`, `v3SceneCut`, `hudBonus`, `v2StaticMask`, `globalFallback`, `flowScale`, `uiProtection` and the blur settings; it ignores `v3Motion`, `v3Guard`, `v3ColourWindow`, `v3DetailSplit` and what V3 ignores. The memory of the last pair needs nothing from the host.
 
@@ -100,7 +100,7 @@ Memory on top of V1: 1080p 100 + 11 MB, 1440p 177 + 20 MB (activations halved wi
 
 ### Cost of multipliers
 
-One estimate per pair plus one synthesis per generated frame. Each further frame costs a nearly constant amount. Per further frame at 1080p, taken as (8x - 2x) / 6 of the README's figures: V1 0.08, V2 Performance 0.09, V2 Quality 0.13, V3 0.27, V3 Hybrid 0.34, V3.5 0.27, V3.5 Hybrid 0.34, V4.0 0.31, V4.0 Hybrid 0.38, Learned 0.08 (`learnedHalf` 0.09) ms.
+One estimate per pair plus one synthesis per generated frame. Each further frame costs a nearly constant amount. Per further frame at 1080p, taken as (8x - 2x) / 6 of the README's figures: V1 0.08, V2 Performance 0.09, V2 Quality 0.13, V3 0.27, V3 Hybrid 0.34, V3.5 0.27, V3.5 Hybrid 0.34, V4 0.31, V4 Hybrid 0.38, Learned 0.08 (`learnedHalf` 0.09) ms.
 
 ## Using the library
 

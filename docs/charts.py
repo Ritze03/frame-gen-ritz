@@ -1,47 +1,34 @@
 #!/usr/bin/env python3
 """Writes docs/cost-multiplier.svg and docs/cost-resolution.svg and prints the README's tables.
-Standard library only; the data is in this file. Run: python3 docs/charts.py"""
+Standard library only; the data is read from docs/measurements.csv. Run: python3 docs/charts.py"""
+import csv
 from decimal import Decimal as D, ROUND_HALF_UP
 from pathlib import Path
 
-# GPU ms per real frame pair, median of 3 rounds. Library 4f83fbb, RX 7900 XTX (RADV), 8-bit, default settings,
-# fgtest --bench 100 (profiled times). Each row: (name, 2x at 1280x960 / 1080p / 1440p / 1080p Perf (flowScale 4),
-# 1080p at 2x..8x). Learned has no Perf mode (it needs flowScale 2).
-DATA = [
-    ("V1",
-     ("0.2478", "0.3471", "0.5048", "0.2050"),
-     ("0.3471", "0.4393", "0.5093", "0.6072", "0.6812", "0.7691", "0.8411")),
-    ("V2 Performance",
-     ("0.1575", "0.2258", "0.3472", "0.1551"),
-     ("0.2258", "0.3185", "0.3951", "0.4964", "0.5696", "0.6724", "0.7476")),
-    ("V2 Quality",
-     ("0.2301", "0.3314", "0.5274", "0.2135"),
-     ("0.3314", "0.4787", "0.5844", "0.7340", "0.8442", "0.9910", "1.1130")),
-    ("V3",
-     ("0.7554", "1.1204", "1.9286", "0.5900"),
-     ("1.1204", "1.3838", "1.6637", "1.9391", "2.2060", "2.4737", "2.7510")),
-    ("V3 Hybrid",
-     ("0.7962", "1.1992", "2.0581", "0.6617"),
-     ("1.1992", "1.5515", "1.8937", "2.2470", "2.5772", "2.9223", "3.2604")),
-    ("V3.5",
-     ("0.9761", "1.4942", "2.3650", "0.8086"),
-     ("1.4942", "1.7592", "2.0407", "2.3138", "2.5769", "2.8495", "3.1148")),
-    ("V3.5 Hybrid",
-     ("1.0260", "1.5672", "2.4817", "0.8782"),
-     ("1.5672", "1.9180", "2.2542", "2.5906", "2.9484", "3.2993", "3.6325")),
-    ("V4.0",
-     ("0.6575", "1.0102", "1.6026", "0.6482"),
-     ("1.0102", "1.3316", "1.6367", "1.9645", "2.2700", "2.5865", "2.8983")),
-    ("V4.0 Hybrid",
-     ("0.6989", "1.0774", "1.7106", "0.7256"),
-     ("1.0774", "1.4724", "1.8362", "2.2295", "2.6060", "2.9858", "3.3681")),
-    ("Learned",
-     ("0.8584", "1.3751", "2.7106", None),
-     ("1.3751", "1.4610", "1.5303", "1.6256", "1.7010", "1.7962", "1.8736")),
-    ("Learned (`learnedHalf`)",
-     ("0.7003", "1.0669", "1.7766", None),
-     ("1.0669", "1.1740", "1.2617", "1.3427", "1.4343", "1.5296", "1.6044")),
-]
+# docs/measurements.csv: GPU ms per real frame pair, one row per configuration, 3 rounds each. Library 4f83fbb,
+# RX 7900 XTX (RADV), 8-bit, default settings, fgtest --bench 100. The README's tables and the charts are medians of
+# the profiled times. setting "perf" is flowScale 4; Learned has none (it needs flowScale 2).
+with open(Path(__file__).resolve().parent / "measurements.csv", newline="") as f:
+    ROWS = list(csv.DictReader(f))
+
+
+def median(width, mult, setting, version):
+    for r in ROWS:
+        if (r["width"], r["multiplier"], r["setting"], r["version"]) == (width, str(mult), setting, version):
+            return str(sorted((r[f"profiled_{i}"] for i in (1, 2, 3)), key=D)[1])
+    return None
+
+
+def label(version):
+    return version.replace("learnedHalf", "`learnedHalf`")
+
+
+# (name, 2x at 1280x960 / 1080p / 1440p / 1080p Perf, 1080p at 2x..8x)
+DATA = [(label(v),
+         tuple(median(w, 2, s, v) for w, s in (("1280", "default"), ("1920", "default"), ("2560", "default"),
+                                              ("1920", "perf"))),
+         tuple(median("1920", m, "default", v) for m in range(2, 9)))
+        for v in dict.fromkeys(r["version"] for r in ROWS)]
 COLUMNS = ["1280x960 2x", "1080p 2x", "1440p 2x", "1080p 2x Perf"]
 MULTS = range(2, 9)
 MEGAPIXELS = (1280 * 960 / 1e6, 1920 * 1080 / 1e6, 2560 * 1440 / 1e6)
@@ -55,7 +42,7 @@ def fmt(x):
 
 
 # Colours: the validated default categorical slots 1-6 (light / dark); Hybrids and V2 Performance are the base colour, faded.
-SERIES = {"V1": 1, "V2": 2, "V3": 3, "V3.5": 4, "V4.0": 5, "Learned": 6}
+SERIES = {"V1": 1, "V2": 2, "V3": 3, "V3.5": 4, "V4": 5, "Learned": 6}
 STYLE = """
 svg{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:13px}
 .bg{fill:#ffffff}.t{fill:#191919}.m{fill:#666666}.grid{stroke:#e6e6e6;stroke-width:1}
@@ -148,8 +135,25 @@ def tables():
                      + table([f"{n}x" for n in MULTS], [(r[0], r[2]) for r in DATA]))
 
 
+def raw_tables():
+    """The README's "All measurements" block: every row and round, one table per resolution and setting."""
+    head = ["Multiplier", "Version"] + [f"{n} {i}" for n in ("Profiled", "Back-to-back") for i in (1, 2, 3)]
+    keys = [f"{n}_{i}" for n in ("profiled", "back_to_back") for i in (1, 2, 3)]
+    out, group = [], None
+    for r in ROWS:
+        g = (r["width"], r["height"], r["setting"])
+        if g != group:
+            group = g
+            setting = "Perf (`flowScale` 4)" if g[2] == "perf" else "default settings"
+            out += ["", f"**{g[0]}x{g[1]}, {setting}**", "", "| " + " | ".join(head) + " |", "|---" * len(head) + "|"]
+        out.append(f"| {r['multiplier']}x | {label(r['version'])} | " + " | ".join(r[k] for k in keys) + " |")
+    return "\n".join(out[1:])
+
+
 if __name__ == "__main__":
     here = Path(__file__).resolve().parent
     (here / "cost-multiplier.svg").write_text(multiplier_chart())
     (here / "cost-resolution.svg").write_text(resolution_chart())
     print(tables())
+    print()
+    print(raw_tables())

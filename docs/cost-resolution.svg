@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="780" height="520" viewBox="0 0 780 520" role="img">
 <title>GPU time per real frame pair at 2x for 1280x960, 1080p and 1440p</title>
-<desc>V1: 0.25 / 0.35 / 0.50 ms; V2 Performance: 0.16 / 0.23 / 0.35 ms; V2 Quality: 0.23 / 0.33 / 0.53 ms; V3: 0.76 / 1.12 / 1.93 ms; V3 Hybrid: 0.80 / 1.20 / 2.06 ms; V3.5: 0.98 / 1.49 / 2.37 ms; V3.5 Hybrid: 1.03 / 1.57 / 2.48 ms; V4.0: 0.66 / 1.01 / 1.60 ms; V4.0 Hybrid: 0.70 / 1.08 / 1.71 ms; Learned: 0.86 / 1.38 / 2.71 ms</desc>
+<desc>V1: 0.25 / 0.35 / 0.50 ms; V2 Performance: 0.16 / 0.23 / 0.35 ms; V2 Quality: 0.23 / 0.33 / 0.53 ms; V3: 0.76 / 1.12 / 1.93 ms; V3 Hybrid: 0.80 / 1.20 / 2.06 ms; V3.5: 0.98 / 1.49 / 2.37 ms; V3.5 Hybrid: 1.03 / 1.57 / 2.48 ms; V4: 0.66 / 1.01 / 1.60 ms; V4 Hybrid: 0.70 / 1.08 / 1.71 ms; Learned: 0.86 / 1.38 / 2.71 ms</desc>
 <style>
 svg{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:13px}
 .bg{fill:#ffffff}.t{fill:#191919}.m{fill:#666666}.grid{stroke:#e6e6e6;stroke-width:1}
@@ -97,10 +97,10 @@ svg{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:13px}
 <text class="t" x="637.0" y="234.4" text-anchor="start" >V3 1.93</text>
 <path class="lead" d="M606 256.7L618 256.7"/>
 <g class="s5 hyb"><path class="line" d="M620 256.7h12"/></g>
-<text class="t" x="637.0" y="260.7" text-anchor="start" >V4.0 Hybrid 1.71</text>
+<text class="t" x="637.0" y="260.7" text-anchor="start" >V4 Hybrid 1.71</text>
 <path class="lead" d="M606 270.2L618 273.7"/>
 <g class="s5"><path class="line" d="M620 273.7h12"/></g>
-<text class="t" x="637.0" y="277.7" text-anchor="start" >V4.0 1.60</text>
+<text class="t" x="637.0" y="277.7" text-anchor="start" >V4 1.60</text>
 <path class="lead" d="M606 404.3L618 404.3"/>
 <g class="s2"><path class="line" d="M620 404.3h12"/></g>
 <text class="t" x="637.0" y="408.3" text-anchor="start" >V2 Quality 0.53</text>
