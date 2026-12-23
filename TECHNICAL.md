@@ -86,7 +86,7 @@ V3's frame with a different motion core and picture stage: it matches small text
 
 It reads `v3Blend`, `v3Smear` (which also scales its own blur), `v3OcclSoft`, `v3Unsure`, `v3SceneCut`, `hudBonus`, `v2StaticMask`, `globalFallback`, `flowScale`, `uiProtection` and the blur settings; it ignores `v3Motion`, `v3Guard`, `v3ColourWindow`, `v3DetailSplit` and what V3 ignores. The memory of the last pair needs nothing from the host.
 
-It has been used in games. Its automated GPU tests, formats other than RGBA8, motion blur and picture quality are still to be checked. Its cost in the README was measured before later changes (UI handling, the synthesis, Mouse warp).
+It has been used in games. Its automated GPU tests, formats other than RGBA8, motion blur and picture quality are still to be checked.
 
 ### Learned
 
@@ -96,11 +96,11 @@ V1 with its motion search replaced by a 5-level conv net on the flow-resolution 
 - `learnedStaticGuard` (default off): shows the plain time mix where both frames are locally identical and the motion is small. About +0.05 ms per generated frame.
 - `learnedHalf` (default off): fp16 activations.
 
-Memory on top of V1: 1080p 100 + 11 MB, 1440p 177 + 20 MB (activations halved with `learnedHalf`). Cost: 1080p 2x 1.30-1.66 ms (fp16 1.00-1.28) against V1's 0.30; 1440p from 2.70 ms (1.75-1.98) against 0.45. Parity and known issues: [ML-FG-TESTING.md](ML-FG-TESTING.md).
+Memory on top of V1: 1080p 100 + 11 MB, 1440p 177 + 20 MB (activations halved with `learnedHalf`). Cost: 1080p 2x 1.38 ms (fp16 1.07) against V1's 0.35; 1440p 2.71 ms (1.78) against 0.50. Parity and known issues: [ML-FG-TESTING.md](ML-FG-TESTING.md).
 
 ### Cost of multipliers
 
-One estimate per pair plus one synthesis per generated frame. The README's 3x and 5x-8x values are a straight line through the measured 2x and 4x. Older measurements that include 3x put it up to about 5 % above that line for V1 and V2 at `flowScale` 2 (up to 8 % at `flowScale` 4), and within 1 % for V3.
+One estimate per pair plus one synthesis per generated frame. Each further frame costs a nearly constant amount. Per further frame at 1080p, taken as (8x - 2x) / 6 of the README's figures: V1 0.08, V2 Performance 0.09, V2 Quality 0.13, V3 0.27, V3 Hybrid 0.34, V3.5 0.27, V3.5 Hybrid 0.34, V4.0 0.31, V4.0 Hybrid 0.38, Learned 0.08 (`learnedHalf` 0.09) ms.
 
 ## Using the library
 

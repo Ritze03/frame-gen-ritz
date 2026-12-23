@@ -29,52 +29,43 @@ Pick one with `Settings::motionVersion`; V1 is the default. "Hybrid" means the b
 
 ## Cost
 
-GPU milliseconds per real frame pair (one estimate plus all generated frames), lower is cheaper. RX 7900 XTX (RADV), library 45d672f, 8-bit, default settings, `fgtest --bench 60`, one real pair from a game recording scaled to each size, median of 3 alternating rounds, spread at most about 4 %. "Perf" is `flowScale` 4 (motion estimated at a quarter of the resolution).
+GPU milliseconds per real frame pair (one estimate plus all generated frames), lower is cheaper. All measured: RX 7900 XTX (RADV), library 4f83fbb, 8-bit, default settings, `fgtest --bench 100`, one real pair from a game recording scaled to each size, median of 3 alternating rounds, spread between rounds up to 5.5 % (mostly under 5 %). "Perf" is `flowScale` 4 (motion estimated at a quarter of the resolution); Learned has none, as it needs `flowScale` 2.
 
-| Version | 1280x960 2x | 1080p 2x | 1440p 2x | 1080p 4x | 1080p 2x Perf |
-|---|---|---|---|---|---|
-| V1 | 0.26 | 0.36 | 0.52 | 0.52 | - |
-| V2 (Quality) | 0.23 | 0.34 | 0.53 | 0.59 | - |
-| V3 | 0.75 | 1.13 | 1.90 | 1.66 | 0.60 |
-| V3 Hybrid | 0.80 | 1.20 | 2.04 | 1.88 | 0.67 |
-| V3.5 | 0.97 | 1.48 | 2.32 | 2.02 | 0.82 |
-| V3.5 Hybrid | 1.02 | 1.56 | 2.44 | 2.24 | 0.89 |
-| V4.0 | 0.65 | 1.00 | 1.58 | 1.61 | 0.64 |
-| V4.0 Hybrid | 0.70 | 1.08 | 1.69 | 1.82 | 0.73 |
-| Learned † | not measured | 1.30-1.66 | 2.70-4.20 | not measured | n/a |
+| Version | 1280x960 2x | 1080p 2x | 1440p 2x | 1080p 2x Perf |
+|---|---|---|---|---|
+| V1 | 0.25 | 0.35 | 0.50 | 0.21 |
+| V2 Performance | 0.16 | 0.23 | 0.35 | 0.16 |
+| V2 Quality | 0.23 | 0.33 | 0.53 | 0.21 |
+| V3 | 0.76 | 1.12 | 1.93 | 0.59 |
+| V3 Hybrid | 0.80 | 1.20 | 2.06 | 0.66 |
+| V3.5 | 0.98 | 1.49 | 2.37 | 0.81 |
+| V3.5 Hybrid | 1.03 | 1.57 | 2.48 | 0.88 |
+| V4.0 | 0.66 | 1.01 | 1.60 | 0.65 |
+| V4.0 Hybrid | 0.70 | 1.08 | 1.71 | 0.73 |
+| Learned | 0.86 | 1.38 | 2.71 | n/a |
+| Learned (`learnedHalf`) | 0.70 | 1.07 | 1.78 | n/a |
 
-† Learned was measured in older sessions (`fgtest --bench 100 --mult 2`, 8-bit, the net e2v5), shown as ranges over them. V1 took 0.30-0.46 ms at 1080p there, so these figures are not exactly comparable with the other rows. It was not measured at 1280x960 or 4x, and has no Perf mode (it needs `flowScale` 2). Its values above 2x are calculated by adding V1's cost per further frame (0.08 ms).
-
-V4's code has changed since that measurement, so its cost today may differ slightly.
-
-![2x GPU time per real frame pair for each version at 1280x960, 1080p and 1440p; Learned as ranges from older sessions, not measured at 1280x960; the numbers are in the table above](docs/cost-resolution.svg)
+![2x GPU time per real frame pair for each version at 1280x960, 1080p and 1440p; the numbers are in the table above](docs/cost-resolution.svg)
 
 ### Higher multipliers (1080p)
 
-![GPU time per real frame pair at 1080p from 2x to 8x for each version; 2x and 4x measured, the rest calculated; Learned as a range from older sessions, measured at 2x only; the numbers are in the table below](docs/cost-multiplier.svg)
-
-Only 2x and 4x were measured; no run above 4x exists. Values in *italics* are calculated from the cost model (one estimate plus N-1 generated frames): `cost(N) = c2 + (N-2) * (c4 - c2) / 2`.
+![GPU time per real frame pair at 1080p from 2x to 8x for each version; the numbers are in the table below](docs/cost-multiplier.svg)
 
 | Version | 2x | 3x | 4x | 5x | 6x | 7x | 8x |
 |---|---|---|---|---|---|---|---|
-| V1 | 0.36 | *0.44* | 0.52 | *0.60* | *0.68* | *0.76* | *0.84* |
-| V2 (Quality) | 0.34 | *0.47* | 0.59 | *0.72* | *0.84* | *0.97* | *1.09* |
-| V3 | 1.13 | *1.40* | 1.66 | *1.93* | *2.19* | *2.46* | *2.72* |
-| V3 Hybrid | 1.20 | *1.54* | 1.88 | *2.22* | *2.56* | *2.90* | *3.24* |
-| V3.5 | 1.48 | *1.75* | 2.02 | *2.29* | *2.56* | *2.83* | *3.10* |
-| V3.5 Hybrid | 1.56 | *1.90* | 2.24 | *2.58* | *2.92* | *3.26* | *3.60* |
-| V4.0 | 1.00 | *1.31* | 1.61 | *1.92* | *2.22* | *2.53* | *2.83* |
-| V4.0 Hybrid | 1.08 | *1.45* | 1.82 | *2.19* | *2.56* | *2.93* | *3.30* |
-| Learned † | 1.30-1.66 | *1.38-1.74* | *1.46-1.82* | *1.54-1.90* | *1.62-1.98* | *1.70-2.06* | *1.78-2.14* |
+| V1 | 0.35 | 0.44 | 0.51 | 0.61 | 0.68 | 0.77 | 0.84 |
+| V2 Performance | 0.23 | 0.32 | 0.40 | 0.50 | 0.57 | 0.67 | 0.75 |
+| V2 Quality | 0.33 | 0.48 | 0.58 | 0.73 | 0.84 | 0.99 | 1.11 |
+| V3 | 1.12 | 1.38 | 1.66 | 1.94 | 2.21 | 2.47 | 2.75 |
+| V3 Hybrid | 1.20 | 1.55 | 1.89 | 2.25 | 2.58 | 2.92 | 3.26 |
+| V3.5 | 1.49 | 1.76 | 2.04 | 2.31 | 2.58 | 2.85 | 3.11 |
+| V3.5 Hybrid | 1.57 | 1.92 | 2.25 | 2.59 | 2.95 | 3.30 | 3.63 |
+| V4.0 | 1.01 | 1.33 | 1.64 | 1.96 | 2.27 | 2.59 | 2.90 |
+| V4.0 Hybrid | 1.08 | 1.47 | 1.84 | 2.23 | 2.61 | 2.99 | 3.37 |
+| Learned | 1.38 | 1.46 | 1.53 | 1.63 | 1.70 | 1.80 | 1.87 |
+| Learned (`learnedHalf`) | 1.07 | 1.17 | 1.26 | 1.34 | 1.43 | 1.53 | 1.60 |
 
-Each extra generated frame costs V4.0 about 0.31 ms and V3 about 0.27 ms, so V4.0's advantage shrinks with the multiplier: by the calculated values the two are about equal at 5x, and V3 is cheaper from 6x on.
-
-### V2 Performance and `learnedHalf`
-
-These come from other sessions and are not directly comparable with the tables above.
-
-- Learned with `learnedHalf` (fp16 activations), 2x: 1080p 1.00-1.28 ms, 1440p 1.75-1.98 ms.
-- 1080p 2x / 3x / 4x: V2 Performance 0.174 / 0.247 / 0.298 ms, against V1 0.302 / 0.380 / 0.438 and V2 Quality 0.261 / 0.364 / 0.432.
+V4.0 is the cheapest of V3, V3.5 and V4.0 up to 4x, about equal to V3 at 5x, and V3 is cheaper from 6x on. Learned costs about 0.08 ms per further frame, so at 1080p it is cheaper than V3 and V4.0 from 4x, but at 1440p 2x it is the most expensive.
 
 ## Picture quality
 
