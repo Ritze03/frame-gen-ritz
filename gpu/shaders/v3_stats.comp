@@ -6,7 +6,7 @@
 // f: x = q + f 2^LH, d = -f 2^LH. Weight w = 1 - smoothstep(6, 18, cost).
 // Phase A: a 32x32 histogram of d over [-R_H, R_H]^2 (R_H = 1.25 * 8 * 2^(n-1)); four times: argmax of the 3x3-smoothed counts, the mean of the samples of
 // the 3x3 bins, two mean-shift steps over all samples (radius 1.5 / 0.75 of a level-LH px: 12 / 6 flow px at LH = 3), suppression of the 5x5 bins; the peak
-// is valid if the weight within the first radius is >= max(8, 3% of the total).
+// is valid if the weight within the first radius is >= max(8, 1.5% of the total).
 // Phase B: the camera as a robust weighted least-squares affine model d(x) = (a0 + a1 X + a2 Y, b0 + b1 X + b2 Y), X = (x - c) / (fw/2), Y likewise with fh/2:
 // Cramer's rule on two 3x3 normal systems, one re-weighting round w / (1 + (r / (1.5 2^LH))^2), valid if the inlier weight (r < 2 2^LH) is >= 40% of the total
 // and the determinant is not tiny.

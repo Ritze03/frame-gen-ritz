@@ -417,7 +417,7 @@ void main() {
         float pmx = BAD, pmy = BAD;
         ring(bv, bTot, bPure, l == 1, pmx, pmy);
         slot = 1;
-        if (l == 1) {   // the ambiguity probes (section 3.5, As built E2): amb from how much worse the best probe along each axis is than the final vector
+        if (l == 1) {   // the ambiguity probes (gpu/V3.md section 3.5): amb from how much worse the best probe along each axis is than the final vector
             // the structure of the window along x and y: the mean weighted absolute difference of neighbouring high-pass features. A probe along an axis along which the
             // window has no structure (a line pattern shifted along its lines: the aperture problem, or a flat wall) matches as well as the best by construction: it
             // says nothing, so that axis counts with the weight smoothstep(0.6, 1.4, structure)

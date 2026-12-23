@@ -107,7 +107,7 @@ float v3ColourWgt(vec3 a, vec3 c) {
 }
 #endif
 
-// Task 105 (gpu/V3.md "As built (HUD bonus, task 105)"): Settings::hudBonus for V3. pc.hudB = hudBonus x K (V3's cost is in other units than V1's) is a reduction of the
+// HUD bonus (gpu/V3.md "As built (HUD bonus)"): Settings::hudBonus for V3. pc.hudB = hudBonus x K (V3's cost is in other units than V1's) is a reduction of the
 // zero vector's cost where there is evidence that the content did not move: the zero vector matches (c0 small: the two frames show the same there, gain-compensated) and
 // the window has detail (a flat window matches at every vector: it proves nothing, so a flat sky never freezes). Both are soft ramps. hudB = 0 skips every use.
 // detail of a feature texel: the cost's own channel weights over the high-pass channels

@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// MotionVersion::V3 with Settings::v3Guard (task 104, gpu/V3.md "As built (motion guard, task 104)"): V2 Quality's vectors correct V3's dense field.
+// MotionVersion::V3 with Settings::v3Guard (gpu/V3.md "As built (motion guard)"): V2 Quality's vectors correct V3's dense field.
 // Runs after v3_dense and before v3_occl / v3_fill, so the consistency measure, the garbage measure and the fill see the corrected field.
 // Dispatch ceil(fw / 16) x ceil(fh / 16) x 2 (z = direction), workgroup 16x16, one flow px per thread.
 //   V2's vector: v3_anchor's re-anchoring of V2 Quality's per-pixel field (the FF region of V3B_FLOW, vec2 per pixel and direction, free until v3_fill).

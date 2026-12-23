@@ -20,7 +20,7 @@
 #include "v3_est.glsl"
 layout(local_size_x = 64) in;
 
-// (task 112) the hard "the two frames do not correspond" rule: fixed, no setting reaches them (gpu/V3.md, "As built (user test 3, task 112)").
+// The hard "the two frames do not correspond" rule: fixed, no setting reaches them (gpu/V3.md, 3.12 "As built (hard cut rule)").
 // u = the unsure flow pixels of both grids, G.unsureCount / (2 fw fh) (all of them, not only those that could find a partner); D as above.
 // The pair does not correspond if u > 0.88 and D > 0.5 (almost nothing matched and the picture changed), or u > 0.5 and D > 4.5 (a change of
 // the picture no real motion makes: a cleared buffer, a flat frame, another scene with other levels). Measured on 521 real pairs and 88 that do
