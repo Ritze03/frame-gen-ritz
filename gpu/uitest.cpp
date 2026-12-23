@@ -1235,6 +1235,34 @@ static void v4TurnCheck() {
         expect(50 * bad <= text.size(), "turn: flowScale 4, thin text stays (at most 2 % of its pixels differ by > 2 levels)");
         expect(free_ >= 3.0, "turn: flowScale 4, control: free scenery turns (mean difference >= 3 levels)");
     }
+    // flowScale 4, a vertical turn (camera 15 px down per frame): scenery above the weapon block slides under it. The coarse flow gives it the block's motion;
+    // v4_hold sees on the real frames that it goes along, and it turns right up to the block
+    {
+        Scene sv = sc;
+        const double vstep = std::atan(15.0 / f);
+        sv.plain = [&](double t) { return turnPicture(tex.bg, TW, TH, W, H, f, 0.0, 1.0, (t - 0.5 * (NF - 1)) * vstep); };
+        Scene svn = sv;   // without UI
+        std::fill(svn.ui.begin(), svn.ui.end(), 0);
+        Settings s = on;
+        s.flowScale = 4;
+        const Turn down{0.0f, 40.0f};
+        const auto vpan = pans({0.0f, 15.0f});
+        TurnRun t{down, vpan}, tb{down, vpan}, z{{}, vpan};
+        const Result r = runSequence(sv, s, true, nullptr, nullptr, false, &t), ref = runSequence(svn, s, true, nullptr, nullptr, false, &tb),
+                     flat = runSequence(svn, s, true, nullptr, nullptr, false, &z);
+        double d = 0, turns = 0;   // 16 to 60 px above the block, the middle of its width
+        size_t n = 0;
+        for (int y = wy - 60; y < wy - 16; y++)
+            for (int x = wx + 50; x < wx + 250; x++)
+                for (int c = 0; c < 3; c++, n++) {
+                    const size_t i = ((size_t)y * W + x) * 4 + c;
+                    d += std::abs((int)r.out[0][i] - (int)ref.out[0][i]);
+                    turns += std::abs((int)ref.out[0][i] - (int)flat.out[0][i]);
+                }
+        d /= (double)n; turns /= (double)n;
+        printf(" flowScale 4, turn (0, 40) above the weapon block: mean difference to the run without UI %.2f, the turn itself changes %.2f\n", d, turns);
+        expect(d <= 3.0 && turns >= 3.0 * d, "turn: flowScale 4, vertical turn, scenery above the weapon block turns at full speed (<= 3 levels; the control at least 3 times that)");
+    }
     // f. still for 10 frames, then 11 px per frame: the scenery in a 48 px box that counted as UI is not pasted at its old place. Before that the camera turns
     // 8 frames to one side and 8 back (20 px each: 0.25 W), or nothing would be learned and nothing turn
     for (int moving : {1, 3, 6}) {
