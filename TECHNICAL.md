@@ -330,7 +330,7 @@ else               { /* recordSynthBlur(cb, view(d.prevId), view(d.currId), out,
 - **Modes:** fixed N (2x-8x) or a target fps; **Low latency** or **Smoothness** (about one game frame queued, no hitch on a late frame).
 - **Pause at refresh rate:** on, output is capped at the refresh and generation stops once the game reaches it; off, `ExtraTimer()` asks you to paint on your own timer (needs `Inputs::canExceedRefresh`).
 - **GPU limit:** generation may use at most 25 % of a game interval; otherwise the output rate is lowered, then frames pass through, with a probe every 10 s. Can be switched off.
-- **Pass-through** when the game reaches the output rate (ratio band 1.02 / 1.10), the renderer is unavailable or the cost guard trips. **Resets** on a new stream, a format change, a gap over 100 ms or `Discontinuity()`.
+- **Pass-through** when the game reaches the output rate (ratio band 1.005 / 1.04, with a dwell), the renderer is unavailable or the cost guard trips. **Resets** on a new stream, a format change, a gap over 100 ms or `Discontinuity()`.
 - Frame generation, blur and the lag-spike buffer are separate switches. Every decision is one renderer call, `recordSynthBlur(prev, curr, out, t0, t1)`. With generation off the pacer runs real-rate: one output per real frame, gaps the buffer covers filled with synths.
 
 The full host loop and every field: INTEGRATION.md "Pacing".

@@ -94,7 +94,7 @@ engine.setSettings({ motion: 'search' });                                       
 | Setting | Values (default first) | |
 |---|---|---|
 | `motion` | `'search'`, `'learned'` | V1 only (V2 ignores it); `'learned'` needs `flowScale` 2 (the nets were trained at 2; else a `RangeError`) |
-| `motionNet` | `'e2v5'`, `'e1v5'`, `'e2v4'`, `'e1v4'`, `'e2v3'`, `'e1v3'`, `'g2v2'`, `'g2v3'`, `'m2v2'`, `'m2v3'` | e2v5: e2v4 fine-tuned on more varied footage (the user's failure recordings, a friend's captures, 9 gameplay videos; same architecture, weight layout and cost), ml-fg's primary (with the zero test 31.23 dB mean on 14 clips at 2x, +0.31 dB over `final`, +0.04 over e2v4, no clip worse); e1v5 (`__fg.smallNet`): e1v4 fine-tuned the same way (with the zero test +0.12 dB over `final`, +0.06 over e1v4); e2v4: e2v3 fine-tuned (same architecture, weight layout and cost), the default before e2v5 (with the zero test +0.27 dB over `final` on 14 clips); e1v4 (the small net, `__fg.smallNet`, before e1v5): e1v3 fine-tuned, width 12, 28,330 weights, same layout and cost as e1v3, with the zero test +0.05 dB over e1v3 (better on 13 of 14 clips); e2v3: width 24, 95,530 weights (+0.23 dB over V1's `final` on its 7 clips, SPEC 9); e1v3: width 12, 28,330 weights, on par with `final` (−0.01 dB), 3.4x fewer MACs |
+| `motionNet` | `'e2v5'`, `'e1v5'`, `'e2v4'`, `'e1v4'`, `'e2v3'`, `'e1v3'`, `'g2v2'`, `'g2v3'`, `'m2v2'`, `'m2v3'` | e2v5: e2v4 fine-tuned on more varied footage (failure recordings, more captures, 9 gameplay videos), ml-fg's primary (with the zero test 31.23 dB mean on 14 clips at 2x, +0.31 dB over `final`, +0.04 over e2v4, no clip worse); e1v5 (`__fg.smallNet`): e1v4 fine-tuned the same way (with the zero test +0.12 dB over `final`, +0.06 over e1v4); e2v4: e2v3 fine-tuned (same architecture, weight layout and cost), the default before e2v5 (with the zero test +0.27 dB over `final` on 14 clips); e1v4 (the small net, `__fg.smallNet`, before e1v5): e1v3 fine-tuned, width 12, 28,330 weights, same layout and cost as e1v3, with the zero test +0.05 dB over e1v3 (better on 13 of 14 clips); e2v3: width 24, 95,530 weights (+0.23 dB over V1's `final` on its 7 clips, SPEC 9); e1v3: width 12, 28,330 weights, on par with `final` (−0.01 dB), 3.4x fewer MACs |
 | `motionPrecision` | `'fp16'`, `'fp32'` | storage of the net's input and activations: half floats (8 per RGBA32UI texel) or RGBA32F; the field, pyramid, weights and all arithmetic are float32 either way |
 
 | `learnedZeroTest` | `true`, `false` | the zero-motion test after the net (below); `false` gives the net's field as is (A/B) |
@@ -130,7 +130,7 @@ and `final_sg` (`synth/final.frag.glsl` with `FG_SGUARD`) in place of `final`. T
 with the guard off the output is byte-identical.
 
 **Weights**: `webgl/nets/e2v5.js`, `webgl/nets/e2v4.js`, `webgl/nets/e2v3.js` (540 KB each), `webgl/nets/e1v5.js`, `webgl/nets/e1v4.js`
-and `webgl/nets/e1v3.js` (162 KB each), plus the game nets `webgl/nets/g2v2.js` (colour, SPEC 10; 607 KB) and `webgl/nets/g2v3.js` (learned features, SPEC 11; 623 KB), classic scripts that attach `__fg.nets.e2v5` / `.e1v5` / `.e2v4` / `.e1v4` / `.e2v3` / `.e1v3` / `.g2v2` / `.g2v3` / `.m2v2` / `.m2v3` (the float32 weights as base64, byte for byte ml-fg's `export/<net>/weights.bin`, sha256 checked by
+and `webgl/nets/e1v3.js` (162 KB each), plus the colour nets `webgl/nets/g2v2.js` (SPEC 10; 607 KB) and `m2v2.js` and the learned-features nets `webgl/nets/g2v3.js` (SPEC 11; 623 KB) and `m2v3.js`, classic scripts that attach `__fg.nets.e2v5` / `.e1v5` / `.e2v4` / `.e1v4` / `.e2v3` / `.e1v3` / `.g2v2` / `.g2v3` / `.m2v2` / `.m2v3` (the float32 weights as base64, byte for byte ml-fg's `export/<net>/weights.bin`, sha256 checked by
 the generator `tests/make_nets.py`; plus the manifest's layer table). No fetch: the page or extension loads them like
 `framegen.js`. Selecting a net whose script is not loaded throws a `RangeError` naming the file (`framegen: settings.motion
 'learned': the weights of net 'e2v5' are not loaded (load webgl/nets/e2v5.js next to framegen.js)`); with the default net that
@@ -139,7 +139,7 @@ is any `motion: 'learned'` without `nets/e2v5.js`.
 Adding a net from ml-fg (same family: 5 levels, 14 input channels, width 12 or 24): `python3 -I webgl/tests/make_nets.py <net>`
 (writes `nets/<net>.js`, checks the sha256), add `'<net>'` to `ML_NETS` in `framegen.js` (its first entry is `DEFAULTS.motionNet`;
 change both to make it the default; `ML_SMALL_NET` is `__fg.smallNet`), and ship `nets/<net>.js`. The tests pick it up by themselves: `learned.mjs` runs every
-`nets/<net>.js` that has an `export/<net>/testvec`, on every pair directory there (cut flags from each `vec.json`), and
+`nets/<net>.js` that has an `export/<net>/testvec`, on every pair directory there (cut flags from each `vec.json`).
 The colour (`g2v2`) and features (`g2v3`) game nets pass `learned.mjs` on all their pairs (the extra chroma / feature inputs; max `pf` tolerance 0.15 px colour, 0.25 px features (SPEC 8 / 11.6)); `__fg.version` '7'. `bench.mjs` takes the net's name as a mode (`<net>`, `<net>f`, `...n`, `...g`).
 
 **Duplicate pairs** (required: the net has no zero-motion prior; on two identical frames it still outputs motion, mean 0.3 px,
@@ -376,10 +376,9 @@ the tap rounded as cv2's uint8 remap), `FG_D` / `FG_G` are the distance / differ
 stores (RGBA8: rounded levels). The host defines `FG_F16`, `FG_XF_LINEAR`, `FG_XF_WHITE`; RGBA8 compiles to the same arithmetic as
 before. Memory per full-res pixel doubles for the frame, warp and output textures.
 
-The library's V2 is Rgba8-only on `framegen-v2`; its formats work (`v2-formats` @ e215f83, "V2 for every format") uses the same
-conventions as this backend (`V2_LEVELS`, `V2_D`, `V2_G`, `V2_LV`, `V2_QUANT` = the half-float store), and the WebGL2 V2 with rgba16f
-matches it (see "Results"). `tests/hdr.mjs` asks whichever library it is built against for RgbaF16 V2 and reports "no Vulkan
-reference" while that library refuses.
+The library's V2 formats (`V2_LEVELS`, `V2_D`, `V2_G`, `V2_LV`, `V2_QUANT` = the half-float store) use the same conventions as
+this backend, and the WebGL2 V2 with rgba16f matches it (see "Results"). `tests/hdr.mjs` reports "no Vulkan reference" for a mode
+that the library it is built against refuses.
 
 ## Tests
 
@@ -437,11 +436,11 @@ Diagnostics that do not gate: block-field / per-pixel-field endpoint error and c
 | hdr vs `v2-formats` @ e215f83 (V1 + V2 P + V2 Q RgbaF16) | 144 | all PASS: V2 MAE ≤ 0.001 levels, untrusted counts and scene-cut sums identical |
 | hdr identity encoding vs Rgba8 | 48 | PASS: MAE 0.2–0.3 (unrounded float taps vs rounded 8-bit taps), ≤ 0.6 % > 4 |
 | blur (V2 P / Q, 4 pairs × 3 windows) | 24 | all PASS: MAE ≤ 0.08, max 1 level |
-| learned (2026-10-26, this branch: e2v3 + e1v3 x fp32 / fp16 + RGBA16F input, duplicates) | 20 + 4 per GL (SwiftShader, ANGLE Vulkan, ANGLE GL) | all PASS ("Learned motion estimate"); xbackend / golden / hdr / blur re-run on this branch: identical to 19f179b |
-| learned e2v4 (2026-10-26, this branch: e2v4 default) | 42 net rows + 42 zero-test rows (e2v4 18 + e2v3 16 + e1v3 8) + 12 duplicate cases + 5 static-guard cases per GL (SwiftShader, ANGLE Vulkan, ANGLE GL) | all PASS; validate 209/209, golden PASS, xbackend SwiftShader 312/312 PASS |
-| learned e2v5 / e1v5 (2026-10-27, this branch: e2v5 default, e1v5 = `__fg.smallNet`, `__fg.version` '5') | 80 net rows + 80 zero-test rows (e2v5 18 + e1v5 10 + e2v4 18 + e1v4 10 + e2v3 16 + e1v3 8, each with the zero test) + 24 duplicate cases + 5 static-guard cases per GL (SwiftShader, ANGLE Vulkan, ANGLE GL) | all PASS; validate 209/209, golden PASS, xbackend SwiftShader 312/312 PASS (MAE 0.000 vs Vulkan, decisions identical), hdr 144/144, blur PASS |
-| learned e1v4 (2026-10-26, this branch: e1v4 = `__fg.smallNet`, `__fg.version` '4') | 52 net rows + 52 zero-test rows (e2v4 18 + e1v4 10 + e2v3 16 + e1v3 8) + 16 duplicate cases + 5 static-guard cases per GL (SwiftShader, ANGLE Vulkan, ANGLE GL) | all PASS; validate 209/209, golden PASS, xbackend SwiftShader 312/312 PASS |
-| learned + zero test + static guard (2026-10-26, this branch) | 24 net rows + 24 zero-test rows + 8 duplicate cases + 5 static-guard cases per GL (SwiftShader, ANGLE Vulkan, ANGLE GL) | all PASS; xbackend (SwiftShader, 312 rows) and golden identical to fd5c163 in every metric, validate 209/209, hdr 144/144, blur PASS |
+| learned (2026-10-26, e2v3 + e1v3 x fp32 / fp16 + RGBA16F input, duplicates) | 20 + 4 per GL (SwiftShader, ANGLE Vulkan, ANGLE GL) | all PASS ("Learned motion estimate"); xbackend / golden / hdr / blur re-run on identical to 19f179b |
+| learned e2v4 (2026-10-26, e2v4 default) | 42 net rows + 42 zero-test rows (e2v4 18 + e2v3 16 + e1v3 8) + 12 duplicate cases + 5 static-guard cases per GL (SwiftShader, ANGLE Vulkan, ANGLE GL) | all PASS; validate 209/209, golden PASS, xbackend SwiftShader 312/312 PASS |
+| learned e2v5 / e1v5 (2026-10-27, e2v5 default, e1v5 = `__fg.smallNet`, `__fg.version` '5') | 80 net rows + 80 zero-test rows (e2v5 18 + e1v5 10 + e2v4 18 + e1v4 10 + e2v3 16 + e1v3 8, each with the zero test) + 24 duplicate cases + 5 static-guard cases per GL (SwiftShader, ANGLE Vulkan, ANGLE GL) | all PASS; validate 209/209, golden PASS, xbackend SwiftShader 312/312 PASS (MAE 0.000 vs Vulkan, decisions identical), hdr 144/144, blur PASS |
+| learned e1v4 (2026-10-26, e1v4 = `__fg.smallNet`, `__fg.version` '4') | 52 net rows + 52 zero-test rows (e2v4 18 + e1v4 10 + e2v3 16 + e1v3 8) + 16 duplicate cases + 5 static-guard cases per GL (SwiftShader, ANGLE Vulkan, ANGLE GL) | all PASS; validate 209/209, golden PASS, xbackend SwiftShader 312/312 PASS |
+| learned + zero test + static guard (2026-10-26) | 24 net rows + 24 zero-test rows + 8 duplicate cases + 5 static-guard cases per GL (SwiftShader, ANGLE Vulkan, ANGLE GL) | all PASS; xbackend (SwiftShader, 312 rows) and golden identical to fd5c163 in every metric, validate 209/209, hdr 144/144, blur PASS |
 
 To compare against another library version: build it out of tree (e.g. `git archive <rev> gpu | tar -x -C <dir>`, `meson setup
 <dir>/build <dir>/gpu`, `ninja -C <dir>/build fgtest`) and run `FG_VKTAG=<name> FG_GPU=<dir>/gpu FG_GPU_BUILD=<dir>/build node
@@ -472,8 +471,7 @@ scatter, the serial median scan and the coverage splat's 4 point draws were the 
 ## Gaps
 
 - UI protection (`uiProtection`: Crosshair, WholeScreen, CrosshairV2) is not ported; V2's own static mask (`v2StaticMask`) is.
-- RGBA16F with V2 is checked against `v2-formats` @ e215f83 (not yet on `framegen-v2`, whose library refuses V2 outside Rgba8:
-  `hdr.mjs` against this branch's own build reports those rows as "no Vulkan reference"). V2's motion blur with RGBA16F is not
+- RGBA16F with V2 was checked against the library's V2 formats work (`v2-formats` @ e215f83, "Results"). V2's motion blur with RGBA16F is not
   tested (the library rounds each sub-frame to the nearest half explicitly; here the render target's conversion does).
 - Rgb10 and the YUV formats (Nv12, P010) are not offered: a page gets RGBA8 or float textures.
 - A frame needs every texture within `MAX_TEXTURE_SIZE`: the widest is the top pyramid level's search tile, 13 × its block count;

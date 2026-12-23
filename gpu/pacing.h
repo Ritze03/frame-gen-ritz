@@ -64,8 +64,7 @@
 // When o is longer than one tick only the ticks where a phase accumulator crosses
 // o get a new image (Bresenham), so the average output rate is exact.
 //
-// DELAY D, per Priority (the user's "one for low latency and one for maximum
-// smoothness"):
+// DELAY D, per Priority (low latency or maximum smoothness):
 //   Low latency : D = max(0, i - o) + margin, i the smoothed interval, o the output
 //     interval; margin = the 75th percentile of the arrival jitter, at most 1 ms and
 //     20% of i (0 for a steady game). At a fixed N this is (N-1)/N of a game interval.
@@ -75,9 +74,8 @@
 //     times is accepted. Minimal delay is the point: there is no floor of one o and
 //     no allowance for the paint's lead, so a frame landing a little late may leave
 //     one tick repeating its output (a few % of the ticks at +-1 ms jitter). Why not
-//     the worst-case jitter + the lead + a floor (gamescope-ritz 8e806c4): they kept
-//     every tick filled but put D at 8 ms at 120-210 fps on 280 Hz, no lower than
-//     Smoothness -- "I feel like the input latency has become worse".
+//     the worst-case jitter + the lead + a floor: that keeps every tick filled but puts
+//     D at 8 ms at 120-210 fps on 280 Hz, no lower than Smoothness.
 //   Smoothness  : D = median interval + margin (margin = max(2 ms, the spread
 //     of recent intervals), capped at half an interval). tau advances evenly at
 //     the output rate; the pair being played may be one OLDER than the newest
@@ -145,11 +143,11 @@
 // time is still inside the pair that ends at the late frame and the gap is filled with
 // generated frames instead of frozen. It is independent of the multiplier and of
 // blur; it adds to D and to nothing else.
-//   * DETECTION (OnArrival): an interval above kLagSpikeRatio (1.3; 1.75 until 2026-10-05) x
-//     the smoothed interval AND at least kLagSpikeMinMs (2 ms) longer is a spike of size
+//   * DETECTION (OnArrival): an interval above kLagSpikeRatio (1.3) x the smoothed
+//     interval AND at least kLagSpikeMinMs (2 ms) longer is a spike of size
 //     interval - smoothed  ms ("missing frames x interval"). Kept in a ring of kLagSpikeMax
-//     (time, size). Why 1.3: the user wanted a hiccup shorter than a missing frame (14 ms at
-//     10 ms, 1.4x) to count and be bridged next time; ordinary jitter (60 fps +-4 ms peaks at
+//     (time, size). Why 1.3: a hiccup shorter than a missing frame (14 ms at 10 ms, 1.4x)
+//     should count and be bridged next time; ordinary jitter (60 fps +-4 ms peaks at
 //     1.24x) stays under it, and the 2 ms floor keeps a fast game's noise (a 240 fps game's
 //     4.2 ms interval x 1.3 is 1.2 ms) from being a spike. No jitter floor beyond that.
 //   * JUDGEMENT: a spike larger than maxBufferMs is an OUTLIER (a shader compile, a
@@ -162,22 +160,15 @@
 //     the base is at least kLagFloorFrac (0.5) x the session's EWMA of spike sizes
 //     (alpha 0.15), so history is not thrown away. Target = base x 1.10 + 1 ms, clamped
 //     to [0, maxBufferMs] (and to what kHistoryMax frames can hold at this game rate).
-//   * STALL CREDIT (2026-10-05): a spike larger than the delay applied (m_flDelayMs, the
-//     total D of the last paint; 0 when passing through) and within maxBufferMs grows D_buf
+//   * STALL CREDIT: a spike larger than the delay applied (m_flDelayMs, the total D of
+//     the last paint; 0 when passing through) and within maxBufferMs grows D_buf
 //     AT ONCE by the difference (NoteSpike notes it, UpdateBuffer spends it, never past the
 //     target and so never past the history cap, ForceMax, or the instant-off). Why: the
 //     display already stood still for the stall, so the content time may resume from where
 //     it stopped (tau = V - D_new lands on the held instant; the existing tau monotonic
-//     clamp keeps it from going back) instead of freezing again on the next spike. Measured
-//     with the ramp alone (100 fps, max 50, 60 ms stalls at 3, 3.5, 4, 5 s from nothing):
-//     freezes of 58, 42, 29 and 0 ms -- "it waits"; with the credit 58, 0, 0, 0. The user:
-//     "it should still detect lags and based on that determine the buffer size, but
-//     otherwise it should make sure that for example we have a buffer of 50 and usually we
-//     get a frame every 10 milliseconds, but then there isn't a frame for 14 milliseconds,
-//     then it should just generate the frames for that as soon as it can based on the next
-//     frame, if the lag spike was bigger than the buffer, then it obviously can't do that.
-//     But then it should increase the buffer and then it should start working again", and
-//     "We need to keep ignoring everything above max, since thats what max is for."
+//     clamp keeps it from going back) instead of freezing again on the next spike. With the
+//     ramp alone the next few spikes would freeze too. A spike above maxBufferMs gets no
+//     credit: that is what the maximum is for.
 //   * RAMP: D_buf otherwise never jumps. It moves toward the target by at most kLagRampEps (3 %)
 //     of real time, i.e. content time plays at 0.97x while it grows and 1.03x while it
 //     shrinks (tau stays monotonic): the margin above the credited size, a raised max, the
@@ -194,108 +185,49 @@
 // content time needs the gap filled. The first hitch of a session always freezes, and so does
 // one larger than the delay then applied -- once: it grows the delay to its size on the spot.
 
-// THE GENERATE / PASS DECISION (Pacer::Evaluate; 2026-10-05, from a user report).
+// THE GENERATE / PASS DECISION (Pacer::Evaluate).
 // Whether the pacer generates or passes the game's frames through is decided on the ratio
 // r = game interval / output interval: generating stops once r < kStopRatio (1.005, the game
-// reaches the output rate) and starts again once r > kStartRatio (1.04; it was 1.02 / 1.10
-// until 2026-10-06, see "THE BAND" below). THE REPORT: the HUD
-// in "Both" mode kept switching between "game > output" and the lone game number "for no
-// apparent reason". THE MEASUREMENT: a 4-minute CS2 session at 280 Hz (Target = display
-// refresh, Smoothness, Pause at refresh off) logged 246 alternating "generating" / "passing
-// through" lines in 246 s (median 1.0 s apart, every pass-through "GameTooFast"), the game's
-// measured rate wandering 210..330 fps around the 280 Hz target. THE CAUSE: r was taken from
-// the SAME interval the pacing uses, the median of the last kIntervalWindow (8) arrival
-// intervals: about 30 ms of history at 270 fps, which ordinary frame-time jitter swings by
-// +-50 fps, so the 20 fps band (254.5 .. 274.5 fps at 280 Hz) was crossed constantly. A
-// simulation driving this header (280 Hz, Target auto, 262 fps game, 10% jitter) generated
-// 62% of the time with 660 flips a minute; a 25% jitter 1300; the same with an explicit
-// target of 400 at 380 fps (900); a Fixed 3x with Pause at refresh on at 270 fps (500).
-// THE FIX, two parts that act only on the DECISION (the 8-sample median still drives the
-// pacing, tau, the margin, the cost guard and the blur: the output is as responsive as ever):
+// reaches the output rate) and starts again once r > kStartRatio (1.04). The decision does not
+// use the SAME interval as the pacing, the median of the last kIntervalWindow (8) arrival
+// intervals: that is about 30 ms of history at 270 fps, which ordinary frame-time jitter swings
+// by +-50 fps, so a game near the output rate would cross the band constantly. Two parts act
+// only on the DECISION (the 8-sample median still drives the pacing, tau, the margin, the cost
+// guard and the blur):
 //   1. The ratio is judged on a STEADY rate (SteadyRate): a frame-weighted exponential mean of
 //      the intervals, time constant kSteadyTauMs (300 ms), each interval clamped to
-//      [mean / 2, 2 x mean] first (one 50 ms hitch among 3.7 ms frames moves it ~1%). The
-//      band was kept at first (1.02 / 1.10): with 0.8% noise (10% jitter) instead of 15% it
-//      was wider than the noise, so it neither needed widening nor flapped. It was TOO wide,
-//      see "THE BAND" below.
+//      [mean / 2, 2 x mean] first (one 50 ms hitch among 3.7 ms frames moves it ~1%). Its
+//      noise is 0.8% at 10% jitter, 2% at 25%.
 //   2. A change of state must HOLD: the opposite condition continuously true for
 //      kStopDwellMs (1000) to stop, kStartDwellMs (300) to start; leaving the condition
 //      restarts the clock. Stopping late costs almost nothing (a generated frame the game
 //      did not need); starting late costs smoothness, so it is the quicker of the two.
-//   The first decision after a start or a change of settings uses the stop ratio alone, with
-//   no dwell, as before. Video (OnFrame) keeps its exact PTS interval and no dwell.
-// MEASURED, same simulation (mean of 10 seeds, 60 s each, flips per minute before -> after):
-// 262 fps j10% 649 -> 0; 270 j10% 483 -> 0; 270 j25% 1254 -> 0; 270 with a +-15% slow drift
-// 108 -> 1.5 (the drift genuinely crosses the band twice a period); Target 400 at 380 fps
-// 864 -> 0; Fixed 3x Pause on at 270 fps 483 -> 0; a game wandering 210..330 fps with 1..3 s
-// periods 137 -> 37 (a swing that fast and that wide is real, not noise; the dwell bounds it
-// at one change per 1.3 s, and it only changes when sustained). A game that really drops
-// 300 -> 150 fps starts generating 0.42 s later; one that really rises 150 -> 320 stops 1.40 s
-// later; a 50 ms or 90 ms hitch changes nothing (a stall of kGapResetNs or more is the gap
-// path, as before).
-// THE BAND (2026-10-06, from a second user report). THE REPORT, a CS2 player at 280 Hz, Target
-// auto: "the adaptive mode sometimes for some reason doesn't boost up to the target FPS, and
-// I don't get why, especially because [CS2] doesn't use any GPU basically". THE CAUSE, two
-// parts, both of them "stuck passed through while 2..9% under the target":
-//   1. The band above was sized for the old 8-sample median's 15% noise and kept after the steady
-//      rate cut the noise to 0.8% (2% at 25% jitter). A game that had passed through (above the
-//      target for a moment, or after a hitch) only started generating again once its steady rate
-//      fell below target / 1.10 = 254.5 fps, so a game wandering 255..274 fps stayed passed
-//      through at 255..274 fps on screen: no boost, with the GPU idle. A step 300 -> 260 fps
-//      never started at all.
-//   2. The FIRST decision (stop ratio alone, no dwell) was taken as soon as the estimate was
-//      valid, on the median of 4..8 intervals (about 6% noise). A 262 fps game whose young
-//      estimate read "reaches the target" (ratio <= 1.02) was passed through, and the band
-//      then held it there for the whole session: 76 of 300 simulated sessions at 10% jitter
-//      (79 at 25%) started stranded that way. That is the "sometimes".
-// THE FIX, three changes, the dwells unchanged:
-//   * kStartRatio 1.10 -> 1.04: start when the steady game rate is 4% below the target
-//     (269 fps at 280).
-//   * kStopRatio 1.02 -> 1.005: stop when the game reaches the target, not 2% before it. Why it
-//     moved too: with the stop at 1.02 every start <= 1.04 flapped (275 fps j25%: 3.5-4.5 flips
-//     a minute, up to 8, against the <= 3 the tests hold) because the band was only 1-2% wide
-//     against the 2% noise, and a start of 1.05 left a 272 fps game stranded (33% generating).
-//     With the stop at 1.005 a game at 275..278 fps keeps generating the missing 2..5 fps:
-//     the output reaches 280 where a pass-through at 275 fps j10% presents only 267 (a vblank
-//     latch drops frames that a generated one fills). Why 1.005 and not 1.0: video (OnFrame)
-//     and any exactly periodic game at the output rate have ratio 1.0 +- rounding, which must
-//     read "reaches it", not "just under"; 0.5% is also under the steady rate's own noise.
-//   * The first decision is re-taken at every paint (still on the stop ratio alone, no dwell)
-//     until the steady rate is mature (SteadyRate::Mature: past the seeding median and one
-//     kSteadyTauMs of frames, about 0.3 s), and only then committed to the band and the dwell.
-//     Why not just wait (Warming): nothing is lost by generating from the first valid estimate,
-//     and a config change (which also re-takes the first decision) has a mature estimate at once.
+//   Video (OnFrame) keeps its exact PTS interval and no dwell.
+// THE BAND. It is narrow so that a game a few percent under the target is not left passed
+// through (at 280 Hz: start below 269 fps, stop above 278.6). Why the stop is 1.005 and not
+// 1.02: with a stop at 1.02 the band would be only 1-2% wide against the 2% noise and flap.
+// Why not 1.0: video (OnFrame) and any exactly periodic game at the output rate have ratio
+// 1.0 +- rounding, which must read "reaches it", not "just under"; 0.5% is also under the
+// steady rate's own noise. A game at 275..278 fps keeps generating the missing 2..5 fps.
+// The first decision is re-taken at every paint (on the stop ratio alone, no dwell) until the
+// steady rate is mature (SteadyRate::Mature: past the seeding median and one kSteadyTauMs of
+// frames, about 0.3 s), and only then committed to the band and the dwell: the young estimate
+// is about 6% noisy, and a first "reaches the target" would otherwise be held by the band.
+// Why not just wait (Warming): nothing is lost by generating from the first valid estimate,
+// and a config change (which also re-takes the first decision) has a mature estimate at once.
 // A generated frame at 1.01x is a real one in ~100 outputs: that is the point (output AT the
 // target); the game's own frames are shown as they are and the extra ones sit between them.
 // The band's limit: a steady rate inside it (269..278.6 fps at 280 Hz) keeps whichever state it
 // is in, so a game that falls from above the target to 272 fps stays passed through until
-// it drops below 269; a narrower band flaps (see above).
-// MEASURED (mean of 10 seeds, 60 s, 280 Hz Target auto, generating share / flips a minute /
-// presented fps), before (1.02 / 1.10, first decision on the young estimate) -> after:
-//   262 j10% 80% 0.0 276 -> 100% 0.0 280;   268 j10% 60% 0.0 273 -> 100% 0.0 280;
-//   272 j10% 30% 0.0 269 -> 100% 0.0 280;   275 j10% 5% 0.3 267 -> 100% 0.0 280;
-//   278 j10% 1% 0.0 268 -> 47% 0.6 273;     282 j10% 0% 270 -> 0% 270;  290 j10% 0% 273 -> 0% 273;
-//   268 j25% 30% 0.0 256 -> 100% 0.0 280;   272 j25% 27% 0.1 256 -> 100% 0.0 280;
-//   275 j25% 12% 0.3 253 -> 91% 0.4 277;    278 j25% 3% 0.3 252 -> 56% 1.2 267;
-//   290 j25% 0% 257 -> 0% 257 (passed through, as before);
-//   +-15% drift at 270 46% 1.5 276 -> 56% 2.0 278; Pause at refresh on, 270 j10%: 50% 272 -> 100% 280;
-//   Target 400 at 380 fps j10% 70% 280 -> 100% 280; wander 210..330 fps (1-3 s) 66% 37 268 -> 75% 35 272.
-//   A step 300 -> 260 fps never started -> starts after 0.75 s (the 0.3 s dwell plus the steady
-//   rate crossing 269); 300 -> 150 0.42 s -> 0.38 s; 260 -> 300 stops after 0.92 s -> 1.19 s;
-//   a 50 / 90 ms hitch still changes nothing.
+// it drops below 269; a narrower band flaps. A stall of kGapResetNs or more is the gap path.
 // THE STEADY "GENERATING" SIGNAL (Report::generating, steadyMultiplier): fgActive / activeN
 // report the INSTANTANEOUS state. generating = the pacer is in the Generate state AND a generated
-// frame (t < 1 from a pair) was presented within the last ~1 s: NO multiplier gate (2026-10-05).
-// Why: it first demanded an effective multiplier of >= 1.2x to turn on (>= 1.1x to stay), and
-// when the output was paint-limited (target 335, game ~177 fps, ~1.28x) the multiplier hovered
-// at the gate so a HUD's "game > output" separator flipped to the lone number while frame
-// generation was generating all along. The user: "If its generating any frames, it should show
-// the '>'. Otherwise that differentiation is useless." steadyMultiplier stays, informational
-// only (the real ratio, for a line like "1.28x"). A genuinely ~1x pass-through is not
-// Generate (the decision's own band, see THE GENERATE / PASS DECISION), so it reads false.
-// MEASURED (paint-limited extra-timer host, target 335, 177 fps game, steady multiplier 1.18 /
-// 1.13 / 1.09 / 1.05 / 1.01): the old signal read "generating" 40% / 0% / 0% / 0% / 0% of
-// the status samples while frames were being generated all along; the new one 100%.
+// frame (t < 1 from a pair) was presented within the last ~1 s: NO multiplier gate, so a HUD
+// shows generation whenever any frame is generated (a gate on the effective multiplier would
+// flicker when the output is paint-limited and the multiplier hovers at it).
+// steadyMultiplier is informational only (the real ratio, for a line like "1.28x"). A genuinely
+// ~1x pass-through is not Generate (the decision's own band, see THE GENERATE / PASS DECISION),
+// so it reads false.
 
 // VIDEO / TIMESTAMPS MODE (Pacer::OnFrame; the default stays arrival-timed, byte-identical).
 // A video's frames carry presentation timestamps (PTS) and the decoder has the next ones
@@ -337,21 +269,15 @@ namespace framegen::pacing
 	// Generation stops when game interval / output interval falls below
 	// kStopRatio (the game reaches the output rate) and starts again once it is
 	// back above kStartRatio: at 280 Hz it stops at 278.6 fps and starts below 269.2 fps.
-	// Why this narrow (2026-10-06): the old 1.02 / 1.10 left a game 2..9% under the
-	// target passed through once it had been there ("the adaptive mode doesn't boost up
-	// to the target FPS", a CS2 at 255..274 fps with the GPU idle); the steady rate's
-	// noise (0.8% at 10% jitter, 2% at 25%) no longer needs a band that wide. See
-	// "THE BAND" in the header comment.
+	// Why this narrow: a wider band leaves a game a few percent under the target passed
+	// through once it has been above it, and the steady rate's noise (0.8% at 10% jitter,
+	// 2% at 25%) does not need more. See "THE BAND" in the header comment.
 	constexpr double kStopRatio       = 1.005;
 	constexpr double kStartRatio      = 1.04;
 	// ... but that ratio is judged on the STEADY RATE (SteadyRate below), not on the 8-sample
 	// median the pacing itself uses, and a change of state must also HOLD for a dwell. Why: a
-	// game hovering near the output rate (a 210..330 fps CS2 at a 280 Hz target) swings its
-	// 8-frame median (about 30 ms of history) by +-50 fps with ordinary frame-time jitter, which
-	// crossed the 20 fps band once a second: the user's journal for a 4-minute session has 246
-	// "generating" / "passing through" lines in 246 s (median 1.0 s apart, every pass-through
-	// GameTooFast), and the HUD's "Both" readout flipped between "game > output" and the lone
-	// game number "for no apparent reason". See "THE GENERATE / PASS DECISION".
+	// game hovering near the output rate swings its 8-frame median (about 30 ms of history)
+	// by +-50 fps with ordinary frame-time jitter. See "THE GENERATE / PASS DECISION".
 	// Dwell to STOP generating is longer than to START: starting late costs smoothness (a
 	// slow game shown unsmoothed), stopping late costs almost nothing (a generated frame in
 	// a game that no longer needs it).
@@ -377,10 +303,8 @@ namespace framegen::pacing
 	// state holds, so an o hovering a hair under a tick does not flap. Both thresholds sit
 	// BELOW o == tick: equality, which is exactly what Target "display refresh" yields,
 	// must mean "not extra".
-	// Why: the leave threshold used to be 1.02 (above o == tick), so once the timer had
-	// been entered, e.g. by sweeping the Target slider above the refresh, `o < 1.02 tick`
-	// stayed true at o == tick and it never left: a user's journal showed
-	// "target display refresh ... (output timer)" for minutes in a Forza session.
+	// Why: with a leave threshold above o == tick the timer, once entered (e.g. by sweeping
+	// the Target slider above the refresh), would never be left at o == tick.
 	constexpr double kExtraEnter      = 0.98;
 	constexpr double kExtraLeave      = 0.995;
 	// No output interval is shorter than this (2000 fps): a fixed 2x of a 1000 fps game, or any 4x+ of a 500+ fps one.
@@ -494,7 +418,7 @@ namespace framegen::pacing
 	constexpr double kDepthShrinkDwellMs = 2000.0;
 
 	// ---- the lag-spike buffer's constants (see LagBufferSettings and "LAG-SPIKE BUFFER") ----
-	constexpr double kLagSpikeRatio    = 1.3;     // an interval above this x the smoothed one is a spike (1.75 until 2026-10-05) ...
+	constexpr double kLagSpikeRatio    = 1.3;     // an interval above this x the smoothed one is a spike ...
 	constexpr double kLagSpikeMinMs    = 2.0;     // ... and at least this many ms longer than it (a 240 fps game's 4.2 ms x 1.3 is 1.2 ms of noise)
 	constexpr int    kLagSpikeMax      = 64;      // spikes remembered (the lowest-weighted is replaced when full)
 	constexpr double kLagWeightMin     = 0.3;     // a spike's weight at the end of the look-back window (1 when new, 0 beyond)
@@ -510,7 +434,7 @@ namespace framegen::pacing
 	constexpr double kLagMaxLookbackSec = 600.0;  // ... and lookbackSec's (1 .. this)
 
 	// The lag-spike buffer's test mode: pin the target instead of following the spikes (the
-	// buffer still gets there through the same ramp), so a user can feel each end.
+	// buffer still gets there through the same ramp), so that each end can be felt.
 	enum class LagTestMode : uint8_t { Off, ForceMin, ForceMax };
 
 	// The lag-spike buffer's settings. Off by default: the pacer is then byte-identical to one
@@ -634,7 +558,7 @@ namespace framegen::pacing
 	// ulLastTarget is the previous TARGET (the presentNs the paint was given), NOT the
 	// time the paint ended: anchored to the target a paint shorter than the interval does
 	// not stretch the cadence (period o); anchored to the paint's end the period would be
-	// o + paint time (a user measured 1 / (o + 1.05 ms): 335 -> ~247 fps). Only a tick
+	// o + paint time (measured 1 / (o + 1.05 ms): 335 -> ~247 fps). Only a tick
 	// more than a whole interval late restarts the grid at now.
 	inline Ns NextExtraTargetNs( Ns ulLastTarget, Ns ulNow, double flOutputMs )
 	{
@@ -649,7 +573,7 @@ namespace framegen::pacing
 		return std::max( 0.0, flLatestIntervalMs - flOutputMs );
 	}
 
-	// Low latency's interval for D (2026-10-04): the SMOOTHED interval, unless the
+	// Low latency's interval for D: the SMOOTHED interval, unless the
 	// latest real interval is genuinely early or late -- off the smoothed one by
 	// more than max(2 ms, 15%) -- in which case D snaps to the latest. Using the
 	// latest interval always made D jump from pair to pair with ordinary arrival
@@ -662,7 +586,7 @@ namespace framegen::pacing
 		return std::fabs( flLatestMs - flSmoothMs ) > std::max( 2.0, 0.15 * flSmoothMs ) ? flLatestMs : flSmoothMs;
 	}
 
-	// Low latency's jitter margin (2026-10-04, redone): the TYPICAL arrival jitter
+	// Low latency's jitter margin: the TYPICAL arrival jitter
 	// (P75DevOf), at most 1 ms and at most 20% of the interval, so a steady game pays
 	// nothing and a jittery one at most a millisecond. There is deliberately NO paint-
 	// lead term and no floor of one output interval: Low latency means minimal delay,
@@ -853,7 +777,7 @@ namespace framegen::pacing
 	// Noise is about cv / sqrt( 2 tau / interval ): 0.8% at 10% jitter, 2% at 25% (270 fps).
 	// (An EMA rather than a median over a 0.5..1 s window: O(1) with no storage, where such a
 	// window holds up to ~1000 intervals at 1000 fps, and the clamp gives it the median's
-	// robustness to a hitch. See "THE GENERATE / PASS DECISION" for the measurements.)
+	// robustness to a hitch. See "THE GENERATE / PASS DECISION" for why.)
 	class SteadyRate
 	{
 	public:
@@ -2090,7 +2014,7 @@ namespace framegen::pacing
 
 			const LagBufferSettings &lb = in.lagBuffer;
 			// Switched off: drop the buffer at once (one forward step of tau; tau stays
-			// monotonic). Why: the user: "turning it off should immediately remove the buffer".
+			// monotonic): switching it off removes the delay at once.
 			if ( !lb.enabled )
 			{
 				// A paint that repeats the last output (cadence) does not recompute D, so
@@ -2234,7 +2158,7 @@ namespace framegen::pacing
 				( uint32_t( in.frameGen ) << 26 );
 			if ( uKey != m_uCfgKey )
 			{
-				// The user picked something else: forget the content time and the
+				// The settings changed: forget the content time and the
 				// hysteresis memory and adopt the new target at once.
 				m_uCfgKey = uKey;
 				m_bGenInit = false;

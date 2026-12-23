@@ -55,17 +55,16 @@ enum class MotionVersion : uint32_t {
               // No device requirement beyond Vulkan 1.2 core compute. Settings::v3* apply; searchRadius, searchRadiusTop, pyramidMinSide,
               // subpixel, trustLow / trustHigh, sceneCutSad, smoothBonus, searchPenalty, learned* and v2Mode are ignored. hudBonus applies (below).
     V4 = 4,   // the fourth algorithm (design: gpu/V4.md): V3's frame with a new motion core (texture codes, up to three motions per block with error bars, a tree of
-              // areas, a memory of the last pair, edges decided per flow pixel) and a new picture stage. Cost measured on an RX 7900 XTX (library 45d672f; 1080p, flowScale 2, 2x: 1.00 ms per real pair, Hybrid 1.08) and used in a
-              // game without an error in its log; test programs, formats other than Rgba8, motion blur and picture quality are still to be run, and the CrosshairV2 / Smear changes
-              // after 45d672f have not run on a GPU yet. Every Format
-              // that has V3's planes and the V4 build of the synthesis. flowScale 1, 2, 4. It reads v3Blend, v3Smear, v3OcclSoft, v3Unsure, v3SceneCut, hudBonus,
-              // v2StaticMask, globalFallback, flowScale, uiProtection and the blur settings; it ignores v3Motion, v3Guard, v3ColourWindow, v3DetailSplit and what
-              // V3 ignores (gpu/V4.md section 8).
+              // areas, a memory of the last pair, edges decided per flow pixel) and a new picture stage. Cost measured on an RX 7900 XTX (library 45d672f; 1080p, flowScale 2, 2x: 1.00 ms per real pair, Hybrid 1.08); later
+              // versions, Mouse warp included, have been used in games. The automated GPU tests (test programs with V4, formats other than Rgba8,
+              // motion blur, picture quality) are still to be run; Mouse warp's GPU cost is not measured. Every Format that has V3's planes and the
+              // V4 build of the synthesis. flowScale 1, 2, 4. It reads v3Blend, v3Smear, v3OcclSoft, v3Unsure, v3SceneCut, hudBonus,
+              // v2StaticMask, globalFallback, flowScale, uiProtection and the blur settings; it ignores v3Motion, v3Guard, v3ColourWindow,
+              // v3DetailSplit and what V3 ignores (gpu/V4.md section 8).
 };
 
 // The weights of MotionVersion::Learned (Settings::learnedNet). Values are never renumbered (hosts and recorded captures store the number).
-// The library embeds one net; the nine others it had (values 0-3 and 5-9) were removed from the build and the repository in task 154
-// and are in the git history. Their values stay unused.
+// The library embeds one net. Values 0-3 and 5-9 belonged to nets that are no longer in the build or the repository; they stay unused.
 enum class LearnedNet : uint32_t {
     E2v5 = 4,   // the only net (ml-fg export/SPEC.md architecture): width 24, 95,530 weights, 13.2 GMAC per 1080p pair. With the zero
                 // test (Settings::learnedZeroTest): +0.31 dB over V1 ("final") on ml-fg's 14 clips.
@@ -187,7 +186,7 @@ struct Settings {
     // stay put instead of being dragged along with the background. [0, 255]; 0 = off, useful 0-4.
     // Higher = HUD steadier, but slow motion near-still areas may freeze (judder). V1 and V3 (V2 ignores it, Learned has its own zero test);
     // under V3 the bonus acts only where the pixel's neighbourhood has detail that matches at the same place in both frames and the best
-    // moving vector is a real motion (about 4-10 px per pair and up), so slow pans keep moving; 0 = the V3 of before task 105, byte for byte.
+    // moving vector is a real motion (about 4-10 px per pair and up), so slow pans keep moving; 0 = V3 without the bonus, byte for byte.
     float hudBonus = 1.0f;
     // Per-pixel cost bonus for the smooth (bilinear) block field over the sharper per-block candidates.
     // [0, 255]; useful 0-2. Higher = smoother, fewer speckles, softer motion edges; lower = sharper edges.
@@ -244,11 +243,10 @@ struct Settings {
     // inpaint's source pixels and the paste-back all extend into that margin. So the box needs to cover the crosshair's own
     // stable pixels, not its whole rim: a box that just fits the reticle works. Sizing it bigger than that has a cost, not a
     // benefit: every box pixel is a candidate for "still", so a box much bigger than the reticle judges background still
-    // too, and moving background there shows up as small white speckles. (Why this changed: a user sized the box to "just
-    // big enough for the whole crosshair", 11 px at 960 high, around an 8x7 px crosshair; the 2 px mask dilation, the inpaint
-    // source and the paste were all clipped at the box edge, so the crosshair's rim was smeared by frame generation and
-    // worse by motion blur. With a 192 px box it had been protected.) A host can draw boxRect() / workRect() as a preview
-    // while the user adjusts the slider.
+    // too, and moving background there shows up as small white speckles. (Why: a box just
+    // big enough for the whole crosshair, 11 px at 960 high around an 8x7 px crosshair, clips the 2 px mask dilation, the
+    // inpaint source and the paste at its edge, so frame generation smears the crosshair's rim and motion blur smears it
+    // more; a 192 px box protects it.) A host can draw boxRect() / workRect() as a preview while the box is being adjusted.
     //   uiBoxHeightFrac: (0, 1], the side of the square box as a fraction of the FRAME HEIGHT: side =
     //   round(frameHeight * uiBoxHeightFrac), clamped to [8, min(w, h)]. 0.025 = 24 px at 960, 27 at 1080, 36 at 1440,
     //   54 at 2160. 0 = legacy: take the side from uiCrosshairArea instead (below).
@@ -282,7 +280,7 @@ struct Settings {
     //   uiContrastThreshold: a pixel can only ENTER the mask if its local contrast c = max channel |I - median7x7(I)| is at
     //   least this ([0, 255], 8-bit-equivalent levels in every format like uiStillThreshold; 0 = no contrast gate). A
     //   crosshair has an edge against its surroundings, a still flat piece of background (sky, a wall, a menu) does not: on
-    //   the user's CS2 footage 88-90 % of the still crosshair pixels pass 16 and 77-83 % pass 24 while 0.03-0.08 % (16) / less
+    //   recorded CS2 footage 88-90 % of the still crosshair pixels pass 16 and 77-83 % pass 24 while 0.03-0.08 % (16) / less
     //   (24) of the still background does. Higher = fewer false positives, thin or low-contrast crosshairs are missed.
     float uiContrastThreshold = 20.0f;
     //   uiLeaveFrames: a masked pixel leaves the mask only after this many CONSECUTIVE frames in which it changed more than
@@ -299,7 +297,7 @@ struct Settings {
     //   pixels (a wider window where all are UI), so a static crosshair casts no vote for the zero vector in the blocks around it.
     //   The fill exists only in the estimate's luma buffer, never in a colour pass, so it cannot reach an output pixel. The warp's
     //   copy of the crosshair along the background's motion (the "doubled crosshair") is removed by the tap rejection, with or
-    //   without the fill; the fill only fixes the flow around the crosshair. Measured on the user's CS2 footage WITH the rejection
+    //   without the fill; the fill only fixes the flow around the crosshair. Measured on recorded CS2 footage WITH the rejection
     //   (INTEGRATION.md): per frame, 18.4 pixels better than Off and 1.7 worse without the fill, 20.5 better and 3.6 worse with it,
     //   and the same mean error near the crosshair (6.30 / 6.29, Off 6.37): it nets the same (better minus worse: 16.9 and 16.7
     //   px/frame) but doubles the visible defects, some far from the crosshair (re-rolled vectors: in 4 of 1173 frames 80-643
@@ -345,7 +343,7 @@ struct Settings {
     // ramp of the unsure measure (higher = trusts worse matches). Runtime, act in the synthesis, no re-estimate needed.
     // v3SceneCut [0, 4]: the histogram divergence above which a pair is a scene cut (0 = never, the default), read by the estimate. At a cut every
     // generated frame of the pair is the nearer real frame (a repeated frame: on fast motion a false cut shows as a stutter, which is why it is off
-    // by default since task 103; with 0 the pair is always interpolated, a true cut then shows one smeared / blended in-between frame).
+    // by default; with 0 the pair is always interpolated, a true cut then shows one smeared / blended in-between frame).
     // v3ColourWindow: hook (j), the matching windows of the block search and the dense pass weighted by colour similarity to the block's
     // centre (applies from the next estimate; costs about +0.06 ms at 1080p flowScale 2; gpu/V3.md 3.5 "As built (j)"); with it off the
     // output is byte-identical to V3 without the hook. v3DetailSplit: hook (l), fine detail from one frame only: in the synthesis the blend of
@@ -402,9 +400,9 @@ struct Settings {
     // applied to the net's field: per flow pixel, C(h) = the 5x5 mean (replicate border) of |ya(q - h) - yc(q + h)| with the net's h,
     // C(0) = the same of |ya - yc|; where C(0) - 1.0 <= C(h) the vector becomes 0 (window and bonus are FGR's PIX_WIN / ZERO_BONUS,
     // fixed). The scene-cut SAD is then that of the final field. Why: the net has no zero-motion prior, so static HUD, crosshair and
-    // text were dragged by the motion around them and still frames flickered between "still" and invented motion (Known issue (h) of
-    // ML-FG-TESTING.md); ml-fg's harness: +0.10 dB over e2v3 alone on 14 clips (worst clip -0.02), static-pixel error 1.048 -> 1.018
-    // (V1 1.007). Two identical frames give a zero field and SAD exactly. On = the default; off = the net's field as it is (output
+    // text were dragged by the motion around them and still frames flickered between "still" and invented motion (see "Zero test and static
+    // guard" in ML-FG-TESTING.md).
+    // Two identical frames give a zero field and SAD exactly. On = the default; off = the net's field as it is (output
     // byte-identical to the library before the setting). Other versions ignore it. Runtime: setSettings() at any time, no GPU wait and
     // no allocation; the next recordEstimate uses it. Cost: one flow-res pass in place of the net's output pass (it also does the SAD),
     // RX 7900 XTX 1080p: see MotionVersion::Learned's cost note; no memory.
@@ -660,7 +658,7 @@ public:
     // protection Off. Returns false and records nothing if the object is not initialised, a descriptor ring is
     // full (see below) or the first-use allocation failed (protection then stays off for that frame: do not
     // call recordEstimate on the frame expecting a protected result; calling it is still valid and unprotected).
-    // A false return also forgets the entry an earlier observe of the same view left (task 112): the view holds new
+    // A false return also forgets the entry an earlier observe of the same view left: the view holds new
     // pixels, so a pair with it runs unprotected and a synth of a pair estimated from the old entry returns false. A
     // recordTrack forgets it the same way. A change of uiProtection or of its box (setSettings / reconfigure) drops
     // the estimate like a motion version switch: recordSynth returns false until the next recordEstimate.
@@ -684,9 +682,9 @@ public:
 
     // ---- CrosshairV2 (Settings::uiProtection = CrosshairV2) ----
     // The crosshair box only (no WholeScreen variant), same API and host contract as Crosshair (explicit / implicit observe, recordTrack,
-    // uiHistory, the box settings), a different algorithm. V1 stays unchanged next to it. Built from what V1 gets wrong on the user's CS2
+    // uiHistory, the box settings), a different algorithm. V1 stays unchanged next to it. Built from what V1 gets wrong on CS2
     // recordings (white specks and patterns that move with the picture inside the protected area; measurements in INTEGRATION.md), and
-    // from the "doubled crosshair" that a first version of V2 (and Off) still showed (point 4):
+    // from the "doubled crosshair" that Off shows too (point 4):
     //   1. it READS THE INPAINTED CLEAN COPY IN THE COLOUR WARP (~61 % of V1's artifact pixels): a pixel inpainted in prev's copy but real
     //      in curr (a mask that shrinks) is warped as 8-direction streaks. V2 has no inpaint and no clean copy: the estimate and every
     //      colour pass read the host's own frames (and, but for point 4, the generated frame would be bit-identical to Off everywhere but
@@ -696,10 +694,10 @@ public:
     //   3. its MASK FLICKERS (879-3378 px flip per frame with a 249 px box, ~20 with 27 px): a pixel that was masked for 8 frames drops
     //      out on one noisy frame. V2 enters a pixel after uiStillFrames still AND contrasty frames, but leaves it only after
     //      uiLeaveFrames consecutive changed frames, and re-enters at once (uiReentryFrames) when it shows its confirmed colour again.
-    //   4. THE WARP COPIES THE CROSSHAIR ("doubled crosshair", also in Off and in the first V2). A generated pixel blends a tap of prev at
+    //   4. THE WARP COPIES THE CROSSHAIR ("doubled crosshair", also in Off). A generated pixel blends a tap of prev at
     //      p - 2t*h with a tap of curr at p + 2(1-t)*h (h = the half-vector); where the background pans, a tap that lands on the static
-    //      crosshair carries it to crosshair +- motion*t: a second, full-strength crosshair next to the real one (the user's CS2 report:
-    //      "major artifacting ... doubled crosshair", a copy ~16 px to the side). The paste only restores the real crosshair at its own
+    //      crosshair carries it to crosshair +- motion*t: a second, full-strength crosshair next to the real one (on CS2 footage a copy
+    //      ~16 px to the side). The paste only restores the real crosshair at its own
     //      place. V1 avoids it by warping inpainted copies. V2 REJECTS THE TAP: when a tap lands on a UI pixel of ITS OWN frame (the V2
     //      mask of that frame, bilinear footprint; in 4:2:0 the footprint of the chroma taps) and the other tap does not, both take the other
     //      frame's tap (shaders/ui_reject.glsl, in mismatch() and warpChroma(), also in the blur passes); both on UI or neither: unchanged.
@@ -739,12 +737,10 @@ public:
     // entry in the kept-frame set (so nothing is evicted and nothing is allocated). The state after N tracked frames
     // is exactly the state after N observed ones.
     // Why: a host that is idle for a while (the game is fast enough, the guard paused generation) and then starts
-    // generating again must not find a crosshair or HUD that "has not been still for uiStillFrames frames yet": the
-    // user's words were "make sure that it still keeps track of like static UI elements, like the crosshair, even when
-    // it's temporarily deactivated because the FPS is high enough. Then it should still keep track of the crosshair so
-    // it doesn't start shifting around once it starts generating frames again." Without it a UI element that changed
-    // during the idle stretch (or a library that was reset) needs uiStillFrames new real frames after the restart
-    // before it is masked again, and until then it can shift.
+    // generating again must keep track of static UI such as the crosshair, so that it does not start shifting once
+    // frames are generated again. Without it a UI element that changed during the idle stretch (or a library that
+    // was reset) needs uiStillFrames new real frames after the restart before it is masked again, and until then it
+    // can shift.
     // Call it ONCE per new real frame instead of recordObserve while not generating (a frame is tracked OR observed,
     // never both: a second pass over the same pixels would count them twice). Then, when generation resumes, call
     // recordObserve on the next real frames as usual: the counters are warm, so the first pair that is synthesised
@@ -819,12 +815,12 @@ public:
     // return false unless the selected version is V3 or V4 and a size is held.
     // recordDebugV3(): copies the latest V3 estimate into dst (TRANSFER_DST usage) at dstOffset, laid out as debugV3Layout() says: a header of
     // 16 uint32 [0 magic 'V3DB' = 0x42443356, 1 version = 1, 2 W, 3 H, 4 fw, 5 fh, 6 bw, 7 bh (level-0 8x8 block grid), 8 flowScale, 9 number of
-    // levels, 10 G.mode (0 normal, 1 scene cut), 11 G.unsureCount, 12 G.failMix (float bits), 13 the scene-cut divergence D (float bits; v3_decide), 14 the t of T-field slot 0 (float bits; version 2, task 109), 15 spare], then fw*fh vec2 each (flow px, all
+    // levels, 10 G.mode (0 normal, 1 scene cut), 11 G.unsureCount, 12 G.failMix (float bits), 13 the scene-cut divergence D (float bits; v3_decide), 14 the t of T-field slot 0 (float bits; version 2), 15 spare], then fw*fh vec2 each (flow px, all
     // full prev->curr vectors): FF[0] (F01, prev's grid, filled), FF[1] (F10, curr's grid), FD[0], FD[1] (dense, before the fill); then fw*fh
     // uint32 each: MAP[0], MAP[1] (cost8 | e8 << 8 | amb8 << 16 | g8 << 24), S (the static-structure mask, float bits); then BLK, the block
     // records of every level (V3B_FLOW's first region: per level l, direction d, slot p, gw_l*gh_l vec4 (vx, vy, cost, amb); gpu/V3.md
-    // section 4); then G words 0..63, the cells (s8, E, C), and (version 2, task 109) T-field slot 0 (fw*fh x 4 words: packHalf2x16(gA), packHalf2x16(gB),
-    // packUnorm4x8(oA, holeA, uA, 0), packUnorm4x8(oB, holeB, uB, 0): the latest synth's), and (task 161) 200 words of G from word 3896 (V3.5: the 12 regional camera models of the last level that fitted them, words 3900 + 8 r: a0 a1 a2 b0 b1 b2 (float bits), reliability, valid; zero at v3Motion = 0; words 4000 and up: the road diagnosis counters of a V35_DIAG build). Preceded by a COMPUTE write -> TRANSFER read barrier; the caller adds its own TRANSFER -> HOST barrier. In the skeleton build
+    // section 4); then G words 0..63, the cells (s8, E, C), and (version 2) T-field slot 0 (fw*fh x 4 words: packHalf2x16(gA), packHalf2x16(gB),
+    // packUnorm4x8(oA, holeA, uA, 0), packUnorm4x8(oB, holeB, uB, 0): the latest synth's), and 200 words of G from word 3896 (V3.5: the 12 regional camera models of the last level that fitted them, words 3900 + 8 r: a0 a1 a2 b0 b1 b2 (float bits), reliability, valid; zero at v3Motion = 0; words 4000 and up: the road diagnosis counters of a V35_DIAG build). Preceded by a COMPUTE write -> TRANSFER read barrier; the caller adds its own TRANSFER -> HOST barrier. In the skeleton build
     // (no estimate yet) everything is zero, except the flows of a recordDebugV3Inject, which FF and FD hold unchanged.
     struct DebugV3Layout {
         uint32_t W, H, fw, fh, bw, bh, fscale, nLevels;
