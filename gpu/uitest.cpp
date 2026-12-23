@@ -1197,6 +1197,44 @@ static void v4TurnCheck() {
             expect(d <= 3.0 && turns >= 3.0 * d, (std::string("turn: scenery ") + k.name + " turns at full speed (<= 3 levels; the control at least 3 times that)").c_str());
         }
     }
+    // flowScale 4: a flow cell has 2 x 2 values and thin text gets the motion of what is behind it; v4_hold sees it on the real frames and it stays
+    {
+        Scene st = sc;
+        std::vector<size_t> text;
+        auto stroke = [&](int x0, int y0, int w, int h, bool yellow) {   // yellow: about the texture's mean luma
+            for (int y = y0; y < y0 + h; y++)
+                for (int x = x0; x < x0 + w; x++) {
+                    const size_t i = (size_t)y * W + x;
+                    if (st.ui[i] != 4) text.push_back(i);
+                    st.ui[i] = 4;
+                    uint8_t* p = &st.uiCol[i * 4];
+                    p[0] = yellow ? 150 : 235; p[1] = yellow ? 135 : 235; p[2] = yellow ? 40 : 235; p[3] = 255;
+                }
+        };
+        for (int row = 0; row < 2; row++) {
+            const int y = 260 + 40 * row;
+            for (int k = 0; k < 24; k++) stroke(300 + 9 * k, y, 2, 14, row == 1);
+            for (int k = 0; k < 24; k += 8) stroke(300 + 9 * k, y + 6, 29, 2, row == 1);
+        }
+        Settings s = on;
+        s.flowScale = 4;
+        TurnRun t{tn, pan}, z{{}, pan};
+        const Result a = runSequence(st, s, true, nullptr, nullptr, false, &t), b = runSequence(st, s, true, nullptr, nullptr, false, &z);
+        size_t bad = 0;
+        for (size_t i : text) {
+            int d = 0;
+            for (int c = 0; c < 3; c++) d = std::max(d, std::abs((int)a.out[0][i * 4 + c] - (int)b.out[0][i * 4 + c]));
+            bad += d > 2;
+        }
+        double free_ = 0;   // 60 x 60 px of scenery away from every UI part
+        for (int y = 260; y < 320; y++)
+            for (int x = 800; x < 860; x++)
+                for (int c = 0; c < 3; c++) free_ += std::abs((int)a.out[0][((size_t)y * W + x) * 4 + c] - (int)b.out[0][((size_t)y * W + x) * 4 + c]);
+        free_ /= 3.0 * 60 * 60;
+        printf(" flowScale 4, thin text, turn (20, -8) against (0, 0): text px moved %zu/%zu, free scenery differs by %.2f\n", bad, text.size(), free_);
+        expect(50 * bad <= text.size(), "turn: flowScale 4, thin text stays (at most 2 % of its pixels differ by > 2 levels)");
+        expect(free_ >= 3.0, "turn: flowScale 4, control: free scenery turns (mean difference >= 3 levels)");
+    }
     // f. still for 10 frames, then 11 px per frame: the scenery in a 48 px box that counted as UI is not pasted at its old place. Before that the camera turns
     // 8 frames to one side and 8 back (20 px each: 0.25 W), or nothing would be learned and nothing turn
     for (int moving : {1, 3, 6}) {

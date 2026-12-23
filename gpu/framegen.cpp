@@ -92,7 +92,7 @@
 #include "v4_edge_spv.h"
 #include "v4_keep_spv.h"
 #include "v4_ui_spv.h"
-#include "v4_hold_spv.h"   // the mouse turn (Settings::mouseTurn); v4_turn writes colour: a variant per RGB format
+#include "v4_hold_spv.h"   // the mouse turn (Settings::mouseTurn); v4_turn writes colour: a variant per RGB format (v4_hold reads it: one build, specialised)
 #include "v4_turnfit_spv.h"
 #include "v4_sure_spv.h"
 #include "v4_turn_spv.h"
@@ -2124,7 +2124,7 @@ bool Interpolator::Impl::turnEnsure() {
     if (!mv4() || !set.mouseTurn || yuv || !cs.v4Turn.code) return true;
     MotionGroup& g = mo[(int)MotionVersion::V4];
     const struct { Pipe p; Spv sp; const VkSpecializationInfo* sc; } list[] = {
-        {P_V4_HOLD, SPV(v4_hold), nullptr}, {P_V4_TURNFIT, SPV(v4_turnfit), nullptr}, {P_V4_SURE, SPV(v4_sure), nullptr}, {P_V4_TURN, cs.v4Turn, spec}};
+        {P_V4_HOLD, SPV(v4_hold), spec}, {P_V4_TURNFIT, SPV(v4_turnfit), nullptr}, {P_V4_SURE, SPV(v4_sure), nullptr}, {P_V4_TURN, cs.v4Turn, spec}};
     for (const auto& e : list)
         if (!g.pipes[e.p] && !makePipe(e.sp, layout, g.pipes[e.p], e.sc)) return false;
     if (!xfitMap) {
