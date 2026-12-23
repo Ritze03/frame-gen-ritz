@@ -3,17 +3,21 @@
 // The mouse turn (v4_turn.glsl): which places of the screen go along with a turn and which stand (HUD, own weapon, the own figure), per cell of the flow grid, at
 // the end of V4's estimate while the turn is on. pc.lw = the region's offset, pc.lvl = c (cell side, flow px), pc.gw x pc.gh cells, pc.t0 = f (focal length,
 // full-res px), (pc.t1, pc.smear) = how far the mouse turned the pair, prev -> curr at the centre, full-res px (recordEstimate's pairTurn; 0 = unknown).
+// Iter 0 reads the estimate's two frames (bindings 3 / 4) as well; spec constants: format.glsl's of RgbaF16, none else.
 // Five steps with a barrier after each, one cell per thread but in iter 2; a step reads only words no other thread of it writes:
 //   iter 0: hold (persistent, 0 = goes along .. 1 = stands) moves towards what this pair shows: 1 - the speed of the cell's slowest pixels as a share of the speed
 //           the picture's turn (v4_turnfit) gives a scenery there. Only when the mouse made that turn: next to a wall, or while something else moves the camera,
 //           scenery can stand on the screen as well. v3_decide's cut and the fit are behind the barrier before it
+//           A second kind of evidence, from the real frames: TN_PIXELS pixels that stand there make the cell's "stands", whatever the flow says
 //           Cell (0, 0) also: seen (persistent) += the turn
-//   iter 1: field = (0 where the cell stands, else 1; the gain). A lone cell does not stand; one that stood in the last pair does a little longer; until enough
+//   iter 1: field = (0 where the cell stands, else 1; the gain). A lone cell does not stand; one that stood in the last pair does a little longer, and one beside
+//           a cell of hold TN_STAND stands from 0.5 on; until enough
 //           turning was seen the gain is 0 everywhere (the HUD would turn along until it is learned). Cell (0, 0) also: at a scene cut the fit's valid word = 0
 //   iter 2: one group: standing cells within TN_DISC of the centre that hang together with none outside it (the crosshair) go along: their surroundings turn
 //   iter 3: row = (cells to the nearest standing one of the row; the gain)
 //   iter 4: field = (px to the centre of the nearest standing cell; the gain)
 #define V3_RO readonly   // ax: G_MODE
+#define FG_FORMAT_F16    // fgMetric: v * 255 unless the pipeline is specialised for linear light, so this one build serves every RGB format
 #include "common.glsl"
 #include "v3_common.glsl"
 #include "v3_est.glsl"
@@ -25,10 +29,17 @@ const float TN_MIN = 3.0, TN_AGREE = 0.5;   // a pair counts from this turn on (
 const float TN_LEARN = 0.07;   // share of the width of turning after which a cell has taken over 63 % of what it sees
 const float TN_SHARE = 0.12;   // share of a cell's pixels that decides ("the slowest"): a few standing pixels (text) make the cell stand
 const float TN_DIFF = 1.0;     // matching cost (v3Term) by which a standing pixel must differ from what would be there had it moved
+const float TN_LEVELS = 24.0, TN_BETTER = 4.0;   // a real pixel stands if the moved place differs by this many levels and its own place fits this many times better
+const int TN_PIXELS = 3;       // so many such pixels make the cell's evidence "stands"
 const int TN_REACH = 24;       // cells the distance is searched for
 
 shared uint sB[2][1024];   // iter 2: the 32 x 32 cells around the centre: 0 goes along, 1 stands, 2 stands and hangs together with something outside
 
+vec3 level(bool curr, vec2 p) {   // the real frame at full-res pixel p, in levels
+    const vec2 u = (p + 0.5) / vec2(pc.W, pc.H);
+    return fgMetric(curr ? textureLod(texCurr, u, 0.0).rgb : textureLod(texPrev, u, 0.0).rgb);
+}
+float off(vec3 a, vec3 b) { const vec3 d = abs(a - b); return max(d.r, max(d.g, d.b)); }
 float hold(int x, int y) { return uintBitsToFloat(vb[pc.lw + TN_HOLD + y * pc.gw + x]); }
 // 0 until the HUD is learned
 float seen() { return smoothstep(1.5 * TN_LEARN, 2.5 * TN_LEARN, uintBitsToFloat(vb[pc.lw + TN_SEEN])); }
@@ -72,7 +83,7 @@ void main() {
         const ivec2 lo = g * c, hi = min(lo + c, ivec2(pc.fw, pc.fh));
         const vec2 X = 0.5 * vec2(lo + hi) * float(pc.fscale) - 0.5 * size;
         const vec2 e = (tnSource(X, -fit, pc.t0) - X) / float(pc.fscale);   // flow px: how the turn moves scenery here
-        const ivec2 off = ivec2(floor(e + 0.5));
+        const ivec2 go = ivec2(floor(e + 0.5));
         const V3Lv L = v3Lv(0);
         int P, Bw, nLev;
         v3Totals(P, Bw, nLev);
@@ -84,7 +95,7 @@ void main() {
                 const int ff = pc.fdOff + 4 * pc.fw * pc.fh + 2 * (y * pc.fw + x);   // FF[0]
                 const float q = max(length(vec2(fl[ff], fl[ff + 1])) - 0.25, 0.0) / length(e);   // (0.25: the noise of a standing pixel's motion)
                 if (!(q < 1e6)) continue;
-                const ivec2 p = ivec2(x, y), t = p + off;
+                const ivec2 p = ivec2(x, y), t = p + go;
                 if (q < 0.5) slow++;
                 // the same had it moved (an even area, a bar along the turn): says nothing
                 if (q < 0.5 && all(greaterThanEqual(t, ivec2(0))) && t.x < pc.fw && t.y < pc.fh) {
@@ -95,24 +106,47 @@ void main() {
                 n++;
             }
         const int all_ = (hi.x - lo.x) * (hi.y - lo.y), need = max(int(ceil(TN_SHARE * float(all_))), 1);
-        if (n < need) return;
+        // The same on the real frames, because a coarse flow gives thin or see-through text the motion of what is behind it. A pixel stands if its own place in the
+        // other frame fits TN_BETTER times better than the best of five around the moved place (taken towards the middle: inside the picture). One whose
+        // opposite place, where nothing can have gone, fits as well counts against it: chance.
+        const bool back = dot(e, X) > 0.0;
+        const vec2 E = tnSource(X, back ? fit : -fit, pc.t0) - X;
+        const vec3 r = vec3(1.0 + 0.04 * length(E), 0.0, -1.0 - 0.04 * length(E));
+        const vec2 five[5] = {r.yy, r.xy, r.zy, r.yx, r.yz};
+        const ivec2 end = min(hi * pc.fscale, ivec2(pc.W, pc.H));
+        const int st = max((int(cell) + 4) / 8, 1);   // (at most about 100 pixels of a cell)
+        int stand = 0;
+        for (int y = lo.y * pc.fscale; y < end.y; y += st)
+            for (int x = lo.x * pc.fscale; x < end.x; x += st) {
+                const vec2 p = vec2(x, y);
+                const vec3 a = level(back, p);
+                const float least = max(TN_LEVELS, TN_BETTER * off(level(!back, p), a));
+                float moved = 255.0;
+                for (int i = 0; i < 5 && moved >= least; i++) moved = min(moved, off(level(!back, p + E + five[i]), a));
+                if (moved >= least) stand += TN_BETTER * off(level(!back, p - E), a) <= moved ? -1 : 1;
+            }
         int k = 0;
-        for (int sum = hist[0]; sum < need; sum += hist[k]) k++;   // (ends: n >= need)
-        if (k >= 8 && slow >= need) return;   // what may stand here says nothing: its surroundings do not speak for it
+        if (stand < TN_PIXELS) {
+            if (n < need) return;
+            for (int sum = hist[0]; sum < need; sum += hist[k]) k++;   // (ends: n >= need)
+            if (k >= 8 && slow >= need) return;   // what may stand here says nothing: its surroundings do not speak for it
+        }
         const float a = 1.0 - exp(-min(length(fit), 0.03 * size.x) / (TN_LEARN * size.x));
         vb[pc.lw + TN_HOLD + i] = floatBitsToUint(mix(hold(g.x, g.y), 1.0 - (float(k) + 0.5) / 16.0, a));
     } else if (pc.iter == 1) {
         float low = 1.0;
         int near = 0;
+        bool beside = false;
         for (int y = max(g.y - 1, 0); y <= min(g.y + 1, pc.gh - 1); y++)
             for (int x = max(g.x - 1, 0); x <= min(g.x + 1, pc.gw - 1); x++) {
                 const float h = hold(x, y);
                 low = min(low, h);
                 if (h >= 0.5 && ivec2(x, y) != g) near++;
+                if (h >= TN_STAND && ivec2(x, y) != g) beside = true;
             }
         // stood in the last pair: one odd vote does not end it (no flicker)
         const bool stood = cellAt(TN_FIELD, g.x, g.y).x == 0.0;
-        const bool stands = hold(g.x, g.y) >= (stood ? TN_STAND - 0.1 : TN_STAND) && near >= 1;
+        const bool stands = near >= 1 && hold(g.x, g.y) >= (beside ? 0.5 : stood ? TN_STAND - 0.1 : TN_STAND);
         vb[pc.lw + TN_FIELD + i] = packHalf2x16(vec2(stands ? 0.0 : 1.0, seen() * (1.0 - smoothstep(TN_ALONG, TN_STAND, low))));
         if (i == 0 && ax[gOff() + G_MODE] != 0u) vb[pc.lw] = 0u;   // a scene cut: no fit
     } else if (pc.iter == 3) {
