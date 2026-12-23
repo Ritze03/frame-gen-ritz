@@ -23,7 +23,7 @@ Pick one with `Settings::motionVersion`; V1 is the default. "Hybrid" means the b
 | V3 Hybrid | V3 with a learned blend. | yes | no |
 | V3.5 | V3 with a new motion detection (`v3Motion` = 1), designed to follow camera motion more closely. | yes | no |
 | V3.5 Hybrid | V3.5 with a learned blend. | yes | no |
-| V4.0 (experimental) | New motion core and picture stage; cheaper than V3 at 1080p 2x. Picture quality not yet measured. | yes | no |
+| V4.0 (experimental) | New motion core and picture stage; cheaper than V3 at 2x to 4x. Picture quality not yet measured. | yes | no |
 | V4.0 Hybrid (experimental) | V4.0 with the learned blend. | yes | no |
 | Learned | V1 with its motion search replaced by a small neural net. Opt-in; costs more than V1. | yes | yes |
 
@@ -63,6 +63,8 @@ Only 2x and 4x were measured; no run above 4x exists. Values in *italics* are ca
 | V4.0 | 1.00 | *1.31* | 1.61 | *1.92* | *2.22* | *2.53* | *2.83* |
 | V4.0 Hybrid | 1.08 | *1.45* | 1.82 | *2.19* | *2.56* | *2.93* | *3.30* |
 
+Each extra generated frame costs V4.0 about 0.31 ms and V3 about 0.27 ms, so V4.0's advantage shrinks with the multiplier: by the calculated values the two are about equal at 5x, and V3 is cheaper from 6x on.
+
 ### Learned and V2 Performance
 
 These come from other sessions and are not directly comparable with the tables above.
@@ -78,12 +80,12 @@ PSNR against real in-between frames, higher is closer. Each paragraph is its own
 
 | Clip | 2x dup / V1 | 3x dup / V1 | 4x dup / V1 |
 |---|---|---|---|
-| battlefield | 24.36 / 31.33 | 23.97 / 29.18 | 23.25 / 27.49 |
-| obs1 | 25.88 / 30.63 | 26.23 / 29.86 | 25.13 / 28.28 |
-| obs2 | 24.38 / 29.86 | 24.19 / 28.37 | 22.99 / 26.02 |
+| Clip 1 | 24.36 / 31.33 | 23.97 / 29.18 | 23.25 / 27.49 |
+| Clip 2 | 25.88 / 30.63 | 26.23 / 29.86 | 25.13 / 28.28 |
+| Clip 3 | 24.38 / 29.86 | 24.19 / 28.37 | 22.99 / 26.02 |
 
 - **Nine real pairs** (1080p): V3 28.19 dB, V2 Quality 27.19 dB.
-- **Held-out and real-scene pairs:** V3.5 minus V3, by group: battlefield +0.41 dB, forza +0.087, minecraft120 +0.077, scene +0.068, cs2 +0.007.
+- **V3.5 against V3**, held-out and real-scene pairs in five groups: between +0.007 and +0.41 dB per group.
 - **23 held-out pairs, V3 blends:** rule 31.27 dB, Fluidity 31.19, Consistency 31.08. The learned blends are tuned for how motion looks, not for PSNR.
 - **Learned:** +0.31 dB over V1 on a separate set of 14 clips.
 - **V4.0:** no quality measurement yet.
