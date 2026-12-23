@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// MotionVersion::V3 with Settings::v3Guard (task 104, gpu/V3.md "As built (motion guard, task 104)"): V2 Quality's per-pixel field re-anchored to V3's
+// MotionVersion::V3 with Settings::v3Guard (gpu/V3.md "As built (motion guard)"): V2 Quality's per-pixel field re-anchored to V3's
 // two grids. Dispatch ceil(fw / 8) x ceil(fh / 8) x 2 (z = direction), workgroup 8x8, one flow px per thread.
 //   Binding 16 holds V2's V2B_FIELD (the layout V2 has: the cleaned block field, the fitted block field, then Quality's per-pixel field pf at vec2 index
 //   2 bw bh: a half-vector in flow px on the midpoint grid: "the content at m - h in prev is at m + h in curr"). V3 wants F01 on prev's grid (vector 2 h

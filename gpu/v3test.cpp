@@ -805,7 +805,7 @@ static std::vector<double> parseTs(const char* s) {
     return v;
 }
 
-// (task 109) the frame-border scenes (gpu/V3.md 3.15 "As built (user test 2, task 109)"): a textured pan of 40 px (1080p lengths) whose frames carry a
+// the frame-border scenes (gpu/V3.md section 3.15): a textured pan of 40 px (1080p lengths) whose frames carry a
 // dark border (6 px of 0), black bars (60 px top and bottom) or a bright border (6 px of 255, the control), with injected vectors (recordDebugV3Inject:
 // F01 = v, F10 = -v everywhere, as the search would give for a pan) of 100 .. 1500 px and a diagonal one, t = 0.02 / 0.5 / 0.98, v3Smear 0 and 0.35;
 // and with non-finite / out-of-half-range vectors (NaN, +inf, 1e5 flow px) in the centre third (the true pan elsewhere). Checks, inside the frame minus

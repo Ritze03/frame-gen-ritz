@@ -9,7 +9,7 @@
 //   oA / oB are the garbage-corrected occlusion o_eff = o (1 - g) (a broad inconsistent region is bad flow, smeared by u, not an occlusion strip).
 // The record (4 words per flow px, float bits): w0 = packHalf2x16(gA), w1 = packHalf2x16(gB), w2 = packUnorm4x8(oA, holeA, uA, 0),
 // w3 = packUnorm4x8(oB, holeB, uB, 0).
-// G.failMix f (v3_decide, Y2; 0 until then): the vectors become mix(estimated, camera model, f), u = max(u, f), o and hole x (1 - f). G.mode == 1
+// G.failMix f (v3_decide) acts per pixel: o and hole x (1 - max(f u, fg / 2)), u is not raised; only fg (entering garbage) moves a vector to the camera model. G.mode == 1
 // (scene cut, Y2): nothing is written (the synth copies a real frame). Thread (0,0,0) of the dispatch writes u[0] = G.unsureCopy (f = 1: W H).
 // -DV4=1 (MotionVersion::V4, gpu/V4.md section 7): also reads the error ellipses EL (binding 16, v4_edge) and puts a blur vector per flow px into the
 // spare bytes: w2.w = x, w3.w = y, full-resolution px / 16 + 0.5 (range -8 .. 8; an axis: its sign means nothing). The synthesis takes < 0.5 px as none.

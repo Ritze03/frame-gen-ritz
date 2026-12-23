@@ -597,7 +597,7 @@ struct V3PC {
     float hp[5];     // task 105: the bonus's ramps (v3_est.glsl): c0 lo, hi; detail lo; gate lo, hi (frame px)
 };
 static_assert(sizeof(V3PC) == sizeof(PC), "V3PC is pushed over PC's range");
-// task 105: hudBonus in V3 (gpu/V3.md "As built (HUD bonus, task 105)"): K converts V1's levels (5x5 mean abs luma error) to V3's cost units; P = the ramps
+// hudBonus in V3 (gpu/V3.md "As built (HUD bonus)"): K converts V1's levels (5x5 mean abs luma error) to V3's cost units; P = the ramps
 const float kV3HudK = 0.7f;
 const float kV3HudP[5] = {1.0f, 3.0f, 1.5f, 4.0f, 10.0f};
 enum V3Mode : int { V3M_GAUSS = 1, V3M_DETAIL = 2, V3M_DUMP = 8, V3M_BLEND_SHIFT = 4 };   // (bits 4..7: Settings::v3Blend, <= kV3BlendMax <= 15)   // synth mode bits (shaders/v3_common.glsl)
@@ -3638,7 +3638,7 @@ bool Interpolator::recordEstimate(VkCommandBuffer cb, Frame prev, Frame curr, Tu
         r.runV3(v35 ? P_V35_DENSE : hookJ ? P_V3_DENSE_J : P_V3_DENSE, dv, divUp(V.fw + 4, 8), divUp(V.fh + 4, 8), 2);
         r.cbar();
         r.stamp("dense");
-        if (guard) {   // Settings::v3Guard (gpu/V3.md "As built (motion guard, task 104)"): V2's vector where it explains the frames better (Guard) or everywhere (V2Motion)
+        if (guard) {   // Settings::v3Guard (gpu/V3.md "As built (motion guard)"): V2's vector where it explains the frames better (Guard) or everywhere (V2Motion)
             V3PC gv = v;
             const int gj = hookJ ? 2 : 0;
 #ifdef FG_GUARD_NEVER
