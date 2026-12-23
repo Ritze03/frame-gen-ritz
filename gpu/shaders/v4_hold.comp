@@ -9,6 +9,8 @@
 //           the picture's turn (v4_turnfit) gives a scenery there. Only when the mouse made that turn: next to a wall, or while something else moves the camera,
 //           scenery can stand on the screen as well. v3_decide's cut and the fit are behind the barrier before it
 //           A second kind of evidence, from the real frames: TN_PIXELS pixels that stand there make the cell's "stands", whatever the flow says
+//           A third, from the same pixels: where fewer stand and enough fit the moved place instead of their own (scenery beside a standing part, which the
+//           coarse flow gives that part's motion), the cell's evidence is "goes along", whatever the flow says
 //           Cell (0, 0) also: seen (persistent) += the turn
 //   iter 1: field = (0 where the cell stands, else 1; the gain). A lone cell does not stand; one that stood in the last pair does a little longer, and one beside
 //           a cell of hold TN_STAND stands from 0.5 on; until enough
@@ -31,6 +33,8 @@ const float TN_SHARE = 0.12;   // share of a cell's pixels that decides ("the sl
 const float TN_DIFF = 1.0;     // matching cost (v3Term) by which a standing pixel must differ from what would be there had it moved
 const float TN_LEVELS = 24.0, TN_BETTER = 4.0;   // a real pixel stands if the moved place differs by this many levels and its own place fits this many times better
 const int TN_PIXELS = 3;       // so many such pixels make the cell's evidence "stands"
+const float TN_OWN = 12.0;     // a real pixel whose own place differs by this many levels can say "goes along": the moved place fits TN_BETTER times better
+const int TN_GOES_ALL = 10, TN_GOES_DIFF = 4;   // such pixels make it the cell's evidence from 1 in TN_GOES_ALL of those looked at and 1 in TN_GOES_DIFF of those that differ
 const int TN_REACH = 24;       // cells the distance is searched for
 
 shared uint sB[2][1024];   // iter 2: the 32 x 32 cells around the centre: 0 goes along, 1 stands, 2 stands and hangs together with something outside
@@ -109,27 +113,36 @@ void main() {
         // The same on the real frames, because a coarse flow gives thin or see-through text the motion of what is behind it. A pixel stands if its own place in the
         // other frame fits TN_BETTER times better than the best of five around the moved place (taken towards the middle: inside the picture). One whose
         // opposite place, where nothing can have gone, fits as well counts against it: chance.
+        // The other way round (its own place differs by TN_OWN and the best moved one fits TN_BETTER times better) it goes along, with the same count against it.
         const bool back = dot(e, X) > 0.0;
         const vec2 E = tnSource(X, back ? fit : -fit, pc.t0) - X;
         const vec3 r = vec3(1.0 + 0.04 * length(E), 0.0, -1.0 - 0.04 * length(E));
         const vec2 five[5] = {r.yy, r.xy, r.zy, r.yx, r.yz};
         const ivec2 end = min(hi * pc.fscale, ivec2(pc.W, pc.H));
         const int st = max((int(cell) + 4) / 8, 1);   // (at most about 100 pixels of a cell)
-        int stand = 0;
+        int stand = 0, goes = 0, differ = 0, looked = 0;
         for (int y = lo.y * pc.fscale; y < end.y; y += st)
             for (int x = lo.x * pc.fscale; x < end.x; x += st) {
                 const vec2 p = vec2(x, y);
                 const vec3 a = level(back, p);
-                const float least = max(TN_LEVELS, TN_BETTER * off(level(!back, p), a));
-                float moved = 255.0;
-                for (int i = 0; i < 5 && moved >= least; i++) moved = min(moved, off(level(!back, p + E + five[i]), a));
+                const float own = off(level(!back, p), a), least = max(TN_LEVELS, TN_BETTER * own);
+                float moved = 255.0;   // (the loop goes on while "stands" or "goes along" is still open)
+                for (int i = 0; i < 5 && (moved >= least || (own >= TN_OWN && TN_BETTER * moved > own)); i++) moved = min(moved, off(level(!back, p + E + five[i]), a));
+                looked++;
                 if (moved >= least) stand += TN_BETTER * off(level(!back, p - E), a) <= moved ? -1 : 1;
+                if (own >= TN_OWN) {
+                    differ++;
+                    if (TN_BETTER * moved <= own) goes += TN_BETTER * off(level(!back, p - E), a) <= own ? -1 : 1;
+                }
             }
         int k = 0;
         if (stand < TN_PIXELS) {
-            if (n < need) return;
-            for (int sum = hist[0]; sum < need; sum += hist[k]) k++;   // (ends: n >= need)
-            if (k >= 8 && slow >= need) return;   // what may stand here says nothing: its surroundings do not speak for it
+            if (goes * TN_GOES_ALL >= looked && goes * TN_GOES_DIFF >= differ) k = 15;   // goes along
+            else {
+                if (n < need) return;
+                for (int sum = hist[0]; sum < need; sum += hist[k]) k++;   // (ends: n >= need)
+                if (k >= 8 && slow >= need) return;   // what may stand here says nothing: its surroundings do not speak for it
+            }
         }
         const float a = 1.0 - exp(-min(length(fit), 0.03 * size.x) / (TN_LEARN * size.x));
         vb[pc.lw + TN_HOLD + i] = floatBitsToUint(mix(hold(g.x, g.y), 1.0 - (float(k) + 0.5) / 16.0, a));
