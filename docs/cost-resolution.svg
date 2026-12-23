@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="568" viewBox="0 0 760 568" role="img">
+<title>GPU time per real frame pair at 2x for 1280x960, 1080p and 1440p</title>
+<desc>V1: 0.26 / 0.36 / 0.52 ms; V2 (Quality): 0.23 / 0.34 / 0.53 ms; V3: 0.75 / 1.13 / 1.90 ms; V3 Hybrid: 0.80 / 1.20 / 2.04 ms; V3.5: 0.97 / 1.48 / 2.32 ms; V3.5 Hybrid: 1.02 / 1.56 / 2.44 ms; V4.0: 0.65 / 1.00 / 1.58 ms; V4.0 Hybrid: 0.70 / 1.08 / 1.69 ms</desc>
+<style>
+svg{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:13px}
+.bg{fill:#ffffff}.t{fill:#191919}.m{fill:#666666}.grid{stroke:#e6e6e6;stroke-width:1}
+.axis{stroke:#999999;stroke-width:1}.lead{stroke:#999999;stroke-width:1;fill:none}
+.s1{--c:#257de0}.s2{--c:#f47230}.s3{--c:#00b894}.s4{--c:#f2a600}.s5{--c:#ee7fac}
+.r0{fill:#84b9f3}.r1{fill:#257de0}.r2{fill:#0f4a96}
+@media (prefers-color-scheme: dark){
+.bg{fill:#191919}.t{fill:#efefef}.m{fill:#9c9c9c}.grid{stroke:#333333}.axis{stroke:#777777}.lead{stroke:#777777}
+.s1{--c:#338ced}.s2{--c:#e76624}.s3{--c:#00a888}.s4{--c:#d28e05}.s5{--c:#e24d8b}
+.r0{fill:#1b64be}.r1{fill:#519ced}.r2{fill:#b6d5f8}
+}
+.line{stroke:var(--c);stroke-width:2;fill:none}.dot{fill:var(--c);stroke:var(--c);stroke-width:2}
+.hollow{stroke:var(--c);stroke-width:2}.hyb{opacity:.55}.dash{stroke-dasharray:5 4}
+.hollow{fill:#ffffff}@media (prefers-color-scheme: dark){.hollow{fill:#191919}}
+</style>
+<rect class="bg" width="760" height="568" rx="6"/>
+<text class="t" x="16.0" y="26.0" text-anchor="start" font-size="16" font-weight="600">GPU time per real frame pair at 2x, by resolution</text>
+<text class="m" x="16.0" y="46.0" text-anchor="start" >milliseconds, all measured; RX 7900 XTX, library 45d672f, default settings</text>
+<rect class="r0" x="16" y="57" width="12" height="12" rx="2"/>
+<text class="m" x="34.0" y="68.0" text-anchor="start" >1280x960</text>
+<rect class="r1" x="126" y="57" width="12" height="12" rx="2"/>
+<text class="m" x="144.0" y="68.0" text-anchor="start" >1080p</text>
+<rect class="r2" x="236" y="57" width="12" height="12" rx="2"/>
+<text class="m" x="254.0" y="68.0" text-anchor="start" >1440p</text>
+<path class="axis" d="M112.0 80V532"/>
+<text class="m" x="112.0" y="550.0" text-anchor="middle" >0</text>
+<path class="grid" d="M231.6 80V532"/>
+<text class="m" x="231.6" y="550.0" text-anchor="middle" >0.5</text>
+<path class="grid" d="M351.2 80V532"/>
+<text class="m" x="351.2" y="550.0" text-anchor="middle" >1</text>
+<path class="grid" d="M470.8 80V532"/>
+<text class="m" x="470.8" y="550.0" text-anchor="middle" >1.5</text>
+<path class="grid" d="M590.4 80V532"/>
+<text class="m" x="590.4" y="550.0" text-anchor="middle" >2</text>
+<path class="grid" d="M710.0 80V532"/>
+<text class="m" x="710.0" y="550.0" text-anchor="middle" >2.5 ms</text>
+<text class="t" x="102.0" y="113.0" text-anchor="end" >V1</text>
+<path class="r0" d="M112 88h58.2q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="180.2" y="99.0" text-anchor="start" font-size="11">0.26</text>
+<path class="r1" d="M112 104h82.1q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="204.1" y="115.0" text-anchor="start" font-size="11">0.36</text>
+<path class="r2" d="M112 120h120.4q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="242.4" y="131.0" text-anchor="start" font-size="11">0.52</text>
+<text class="t" x="102.0" y="169.0" text-anchor="end" >V2 (Quality)</text>
+<path class="r0" d="M112 144h51.0q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="173.0" y="155.0" text-anchor="start" font-size="11">0.23</text>
+<path class="r1" d="M112 160h77.3q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="199.3" y="171.0" text-anchor="start" font-size="11">0.34</text>
+<path class="r2" d="M112 176h122.8q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="244.8" y="187.0" text-anchor="start" font-size="11">0.53</text>
+<text class="t" x="102.0" y="225.0" text-anchor="end" >V3</text>
+<path class="r0" d="M112 200h175.4q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="297.4" y="211.0" text-anchor="start" font-size="11">0.75</text>
+<path class="r1" d="M112 216h266.3q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="388.3" y="227.0" text-anchor="start" font-size="11">1.13</text>
+<path class="r2" d="M112 232h450.5q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="572.5" y="243.0" text-anchor="start" font-size="11">1.90</text>
+<text class="t" x="102.0" y="281.0" text-anchor="end" >V3 Hybrid</text>
+<path class="r0" d="M112 256h187.4q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="309.4" y="267.0" text-anchor="start" font-size="11">0.80</text>
+<path class="r1" d="M112 272h283.0q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="405.0" y="283.0" text-anchor="start" font-size="11">1.20</text>
+<path class="r2" d="M112 288h484.0q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="606.0" y="299.0" text-anchor="start" font-size="11">2.04</text>
+<text class="t" x="102.0" y="337.0" text-anchor="end" >V3.5</text>
+<path class="r0" d="M112 312h228.0q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="350.0" y="323.0" text-anchor="start" font-size="11">0.97</text>
+<path class="r1" d="M112 328h350.0q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="472.0" y="339.0" text-anchor="start" font-size="11">1.48</text>
+<path class="r2" d="M112 344h550.9q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="672.9" y="355.0" text-anchor="start" font-size="11">2.32</text>
+<text class="t" x="102.0" y="393.0" text-anchor="end" >V3.5 Hybrid</text>
+<path class="r0" d="M112 368h240.0q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="362.0" y="379.0" text-anchor="start" font-size="11">1.02</text>
+<path class="r1" d="M112 384h369.2q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="491.2" y="395.0" text-anchor="start" font-size="11">1.56</text>
+<path class="r2" d="M112 400h579.6q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="701.6" y="411.0" text-anchor="start" font-size="11">2.44</text>
+<text class="t" x="102.0" y="449.0" text-anchor="end" >V4.0</text>
+<path class="r0" d="M112 424h151.5q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="273.5" y="435.0" text-anchor="start" font-size="11">0.65</text>
+<path class="r1" d="M112 440h235.2q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="357.2" y="451.0" text-anchor="start" font-size="11">1.00</text>
+<path class="r2" d="M112 456h373.9q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="495.9" y="467.0" text-anchor="start" font-size="11">1.58</text>
+<text class="t" x="102.0" y="505.0" text-anchor="end" >V4.0 Hybrid</text>
+<path class="r0" d="M112 480h163.4q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="285.4" y="491.0" text-anchor="start" font-size="11">0.70</text>
+<path class="r1" d="M112 496h254.3q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="376.3" y="507.0" text-anchor="start" font-size="11">1.08</text>
+<path class="r2" d="M112 512h400.2q4 0 4 4v6q0 4 -4 4H112z"/>
+<text class="m" x="522.2" y="523.0" text-anchor="start" font-size="11">1.69</text>
+</svg>

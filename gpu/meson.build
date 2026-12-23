@@ -52,7 +52,7 @@ foreach n : ml_nets
 endforeach
 ml_weights = custom_target('ml_weights', input : ml_inputs, output : 'ml_weights.h', command : ml_args)
 
-# Per-format variants of the colour shaders (README.md "Formats"): the same sources, compiled once per format with
+# Per-format variants of the colour shaders (TECHNICAL.md "Formats"): the same sources, compiled once per format with
 # -DFG_FORMAT_<FMT>=1 into <name>_<fmt>_spv.h / <name>_<fmt>_spv. Rgba8 is the plain build above and keeps its names.
 # framegen.cpp includes each variant behind __has_include, so a format that is not built is simply refused at init.
 colour_srcs = ['shaders/luma.comp', 'shaders/error.comp', 'shaders/resolve.comp', 'shaders/fallback.comp',

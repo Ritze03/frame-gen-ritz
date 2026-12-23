@@ -123,7 +123,7 @@ enum class DebugView : uint8_t {
     Held = 4,      // the mouse turn (Settings::mouseTurn): red where the picture does not follow the mouse (what stands; all of it until that is learned), if active
 };
 
-// Image formats (README.md / INTEGRATION.md "Formats"). Chosen at init() by InitInfo::viewFormat, which maps to exactly one:
+// Image formats (TECHNICAL.md / INTEGRATION.md "Formats"). Chosen at init() by InitInfo::viewFormat, which maps to exactly one:
 //   Rgba8    B8G8R8A8_UNORM, R8G8B8A8_UNORM                            the default; the shaders and output are unchanged
 //   Rgb10    A2B10G10R10_UNORM_PACK32, A2R10G10B10_UNORM_PACK32
 //   RgbaF16  R16G16B16A16_SFLOAT                                       linear / scRGB / encoded, see InitInfo::transfer
@@ -258,7 +258,7 @@ struct Settings {
     uint32_t uiBoxWidth = 0, uiBoxHeight = 0;
     //   uiCrosshairArea: DEPRECATED, kept for API compatibility. Used ONLY when uiBoxHeightFrac == 0: then the box is
     //   a square of side sqrt(uiCrosshairArea * w * h), clamped to [32, min(w, h)] (0.03 = 333 px at 2560x1440).
-    //   Range (0, 1] as before. Why: that area box was 192 px on 1280x960 and caught background (see README.md).
+    //   Range (0, 1] as before. Why: that area box was 192 px on 1280x960 and caught background (see TECHNICAL.md).
     float uiCrosshairArea = 0.03f;
     //   uiBoxOffsetX/Y: where the box is centred, in pixels from the frame centre ([-16384, 16384]; +x right,
     //   +y down; 0 = dead centre). For a game whose reticle is not in the middle. The box is clamped into the frame.
