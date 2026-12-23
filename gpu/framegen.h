@@ -55,8 +55,8 @@ enum class MotionVersion : uint32_t {
               // No device requirement beyond Vulkan 1.2 core compute. Settings::v3* apply; searchRadius, searchRadiusTop, pyramidMinSide,
               // subpixel, trustLow / trustHigh, sceneCutSad, smoothBonus, searchPenalty, learned* and v2Mode are ignored. hudBonus applies (below).
     V4 = 4,   // the fourth algorithm (design: gpu/V4.md): V3's frame with a new motion core (texture codes, up to three motions per block with error bars, a tree of
-              // areas, a memory of the last pair, edges decided per flow pixel) and a new picture stage. Cost measured on an RX 7900 XTX (library 45d672f; 1080p, flowScale 2, 2x: 1.00 ms per real pair, Hybrid 1.08); later
-              // versions, Mouse warp included, have been used in games. The automated GPU tests (test programs with V4, formats other than Rgba8,
+              // areas, a memory of the last pair, edges decided per flow pixel) and a new picture stage. Cost measured on an RX 7900 XTX (2026-12-23, library 4f83fbb; 1080p, flowScale 2, 2x: 1.01 ms per real pair, Hybrid 1.08); V4,
+              // Mouse warp included, has been used in games. The automated GPU tests (test programs with V4, formats other than Rgba8,
               // motion blur, picture quality) are still to be run; Mouse warp's GPU cost is not measured. Every Format that has V3's planes and the
               // V4 build of the synthesis. flowScale 1, 2, 4. It reads v3Blend, v3Smear, v3OcclSoft, v3Unsure, v3SceneCut, hudBonus,
               // v2StaticMask, globalFallback, flowScale, uiProtection and the blur settings; it ignores v3Motion, v3Guard, v3ColourWindow,

@@ -910,12 +910,15 @@ int main(int argc, char** argv) {
         std::vector<const char*> names;
         std::vector<std::vector<double>> per;
         std::vector<double> total;
-        // Each run: 8 unprofiled records to bring the GPU clocks up (as a running game would), then the
+        const int setsPer = std::max(mult - 1, 1) + (setA.motionVersion == framegen::MotionVersion::V3 && setA.v3Guard != framegen::V3Guard::Off ? 1 : 0);   // the guard takes a second set per estimate
+        const int turnPer = turnGiven || setA.debugView == framegen::DebugView::Held ? 2 : 1;   // a turned synth takes a second synth set
+        const int warm = std::max(0, std::min(8, (int)(framegen::Interpolator::kSetRing - 1) / (setsPer * turnPer) - 1));   // the warm and the profiled pair share one command buffer's set ring
+        // Each run: up to 8 unprofiled records to bring the GPU clocks up (as a running game would), then the
         // profiled one, all in one command buffer. Isolated single submits mostly measure clock ramp-up.
         for (int it = 0; it < bench + 5; it++) {
             begin();
             fg.setProfiling(false);
-            for (int k = 0; k < 8; k++) pair();
+            for (int k = 0; k < warm; k++) pair();
             fg.setProfiling(true);
             if (!pair()) { fprintf(stderr, "fg.record failed\n"); return 1; }
             submit();
@@ -929,7 +932,7 @@ int main(int argc, char** argv) {
         }
         auto med = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
         auto mn = [](const std::vector<double>& v) { return *std::min_element(v.begin(), v.end()); };
-        printf("timing %ux%u %dx, %d runs (profiled pair after 8 warm pairs), ms: median (min)\n", W, H, mult, bench);
+        printf("timing %ux%u %dx, %d runs (profiled pair after %d warm pairs), ms: median (min)\n", W, H, mult, bench, warm);
         for (size_t i = 0; i < names.size(); i++) printf("  %-18s %8.4f (%.4f)\n", names[i], med(per[i]), mn(per[i]));
         printf("  %-18s %8.4f (%.4f)\n", "TOTAL per pair", med(total), mn(total));
 
@@ -940,8 +943,6 @@ int main(int argc, char** argv) {
         qp.queryCount = 2;
         VkQueryPool pool;
         CK(vkCreateQueryPool(dev, &qp, nullptr, &pool));
-        const int setsPer = std::max(mult - 1, 1) + (setA.motionVersion == framegen::MotionVersion::V3 && setA.v3Guard != framegen::V3Guard::Off ? 1 : 0);   // the guard takes a second set per estimate
-        const int turnPer = turnGiven || setA.debugView == framegen::DebugView::Held ? 2 : 1;   // a turned synth takes a second synth set
         int batch = std::min(bench, (int)(framegen::Interpolator::kSetRing - 1) / (setsPer * turnPer));
         if (setA.uiProtection != framegen::UiProtection::Off && (setA.debugView == framegen::DebugView::UiMask || setA.debugView == framegen::DebugView::UiClean)) {   // the UI views take up to 2 more sets of the kUiSets ring per synthesis
             const int uiPer = (setA.uiProtection == framegen::UiProtection::WholeScreen ? 2 : 1) + 2 + 2 + (setA.uiProtection == framegen::UiProtection::CrosshairV2 && setA.uiEstimateFill ? 2 : 0);
