@@ -23,8 +23,8 @@ Pick one with `Settings::motionVersion`; V1 is the default. "Hybrid" means the b
 | V3 Hybrid | V3 with a learned blend. | yes | no |
 | V3.5 | V3 with a new motion detection (`v3Motion` = 1), designed to follow camera motion more closely. | yes | no |
 | V3.5 Hybrid | V3.5 with a learned blend. | yes | no |
-| V4.0 (experimental) | New motion core and picture stage; cheaper than V3 at 2x to 4x. Picture quality not yet measured. | yes | no |
-| V4.0 Hybrid (experimental) | V4.0 with the learned blend. | yes | no |
+| V4 (experimental) | New motion core and picture stage; cheaper than V3 at 2x to 4x. Picture quality not yet measured. | yes | no |
+| V4 Hybrid (experimental) | V4 with the learned blend. | yes | no |
 | Learned | V1 with its motion search replaced by a small neural net. Opt-in; costs more than V1. | yes | yes |
 
 ## Cost
@@ -40,8 +40,8 @@ GPU milliseconds per real frame pair (one estimate plus all generated frames), l
 | V3 Hybrid | 0.80 | 1.20 | 2.06 | 0.66 |
 | V3.5 | 0.98 | 1.49 | 2.37 | 0.81 |
 | V3.5 Hybrid | 1.03 | 1.57 | 2.48 | 0.88 |
-| V4.0 | 0.66 | 1.01 | 1.60 | 0.65 |
-| V4.0 Hybrid | 0.70 | 1.08 | 1.71 | 0.73 |
+| V4 | 0.66 | 1.01 | 1.60 | 0.65 |
+| V4 Hybrid | 0.70 | 1.08 | 1.71 | 0.73 |
 | Learned | 0.86 | 1.38 | 2.71 | n/a |
 | Learned (`learnedHalf`) | 0.70 | 1.07 | 1.78 | n/a |
 
@@ -60,12 +60,147 @@ GPU milliseconds per real frame pair (one estimate plus all generated frames), l
 | V3 Hybrid | 1.20 | 1.55 | 1.89 | 2.25 | 2.58 | 2.92 | 3.26 |
 | V3.5 | 1.49 | 1.76 | 2.04 | 2.31 | 2.58 | 2.85 | 3.11 |
 | V3.5 Hybrid | 1.57 | 1.92 | 2.25 | 2.59 | 2.95 | 3.30 | 3.63 |
-| V4.0 | 1.01 | 1.33 | 1.64 | 1.96 | 2.27 | 2.59 | 2.90 |
-| V4.0 Hybrid | 1.08 | 1.47 | 1.84 | 2.23 | 2.61 | 2.99 | 3.37 |
+| V4 | 1.01 | 1.33 | 1.64 | 1.96 | 2.27 | 2.59 | 2.90 |
+| V4 Hybrid | 1.08 | 1.47 | 1.84 | 2.23 | 2.61 | 2.99 | 3.37 |
 | Learned | 1.38 | 1.46 | 1.53 | 1.63 | 1.70 | 1.80 | 1.87 |
 | Learned (`learnedHalf`) | 1.07 | 1.17 | 1.26 | 1.34 | 1.43 | 1.53 | 1.60 |
 
-V4.0 is the cheapest of V3, V3.5 and V4.0 up to 4x, about equal to V3 at 5x, and V3 is cheaper from 6x on. Learned costs about 0.08 ms per further frame, so at 1080p it is cheaper than V3 and V4.0 from 4x, but at 1440p 2x it is the most expensive.
+V4 is the cheapest of V3, V3.5 and V4 up to 4x, about equal to V3 at 5x, and V3 is cheaper from 6x on. Learned costs about 0.08 ms per further frame, so at 1080p it is cheaper than V3 and V4 from 4x, but at 1440p 2x it is the most expensive.
+
+<details>
+<summary>All measurements</summary>
+
+Every configuration and all three rounds, in GPU milliseconds per real frame pair; also as [docs/measurements.csv](docs/measurements.csv). "Profiled" is the sum of the per-pass GPU timestamps, "Back-to-back" the time per pair when pairs run one after another. The tables above show the median of the three profiled runs. To run the benchmark, see [Testing and benchmarking](TECHNICAL.md#testing-and-benchmarking).
+
+**1280x960, default settings**
+
+| Multiplier | Version | Profiled 1 | Profiled 2 | Profiled 3 | Back-to-back 1 | Back-to-back 2 | Back-to-back 3 |
+|---|---|---|---|---|---|---|---|
+| 2x | V1 | 0.2474 | 0.2478 | 0.2578 | 0.228 | 0.2272 | 0.2291 |
+| 2x | V2 Performance | 0.1575 | 0.1578 | 0.1573 | 0.1455 | 0.1454 | 0.146 |
+| 2x | V2 Quality | 0.2302 | 0.2289 | 0.2301 | 0.2126 | 0.2127 | 0.214 |
+| 2x | V3 | 0.7564 | 0.7511 | 0.7554 | 0.7141 | 0.7169 | 0.7182 |
+| 2x | V3 Hybrid | 0.7921 | 0.7979 | 0.7962 | 0.7565 | 0.7601 | 0.7616 |
+| 2x | V3.5 | 0.9727 | 0.9761 | 0.978 | 0.9158 | 0.919 | 0.9209 |
+| 2x | V3.5 Hybrid | 1.0183 | 1.026 | 1.0298 | 0.9611 | 0.9638 | 0.9664 |
+| 2x | V4 | 0.6575 | 0.6566 | 0.6585 | 0.6232 | 0.6261 | 0.6279 |
+| 2x | V4 Hybrid | 0.6931 | 0.6991 | 0.6989 | 0.6615 | 0.6648 | 0.6652 |
+| 2x | Learned | 0.8584 | 0.8583 | 0.9054 | 0.8298 | 0.8343 | 0.881 |
+| 2x | Learned (`learnedHalf`) | 0.697 | 0.7078 | 0.7003 | 0.6712 | 0.6754 | 0.6724 |
+
+**1920x1080, default settings**
+
+| Multiplier | Version | Profiled 1 | Profiled 2 | Profiled 3 | Back-to-back 1 | Back-to-back 2 | Back-to-back 3 |
+|---|---|---|---|---|---|---|---|
+| 2x | V1 | 0.333 | 0.3492 | 0.3471 | 0.2953 | 0.3105 | 0.3112 |
+| 2x | V2 Performance | 0.2202 | 0.2259 | 0.2258 | 0.2005 | 0.2089 | 0.2079 |
+| 2x | V2 Quality | 0.3254 | 0.3314 | 0.3318 | 0.3004 | 0.3116 | 0.3139 |
+| 2x | V3 | 1.0814 | 1.1204 | 1.1337 | 1.0433 | 1.0916 | 1.0913 |
+| 2x | V3 Hybrid | 1.1521 | 1.1992 | 1.2029 | 1.1167 | 1.1641 | 1.1641 |
+| 2x | V3.5 | 1.4568 | 1.5034 | 1.4942 | 1.3892 | 1.4134 | 1.4166 |
+| 2x | V3.5 Hybrid | 1.522 | 1.5672 | 1.5686 | 1.4492 | 1.4885 | 1.4941 |
+| 2x | V4 | 0.982 | 1.0102 | 1.0119 | 0.9402 | 0.9701 | 0.9747 |
+| 2x | V4 Hybrid | 1.0452 | 1.0774 | 1.0778 | 1.0033 | 1.0374 | 1.0398 |
+| 2x | Learned | 1.3348 | 1.3751 | 1.3765 | 1.3111 | 1.3451 | 1.3453 |
+| 2x | Learned (`learnedHalf`) | 1.0661 | 1.0748 | 1.0669 | 1.0308 | 1.0298 | 1.0365 |
+| 3x | V1 | 0.4328 | 0.443 | 0.4393 | 0.3838 | 0.3943 | 0.3964 |
+| 3x | V2 Performance | 0.3185 | 0.3184 | 0.3221 | 0.29 | 0.2996 | 0.3001 |
+| 3x | V2 Quality | 0.4755 | 0.4787 | 0.4799 | 0.4392 | 0.4455 | 0.4541 |
+| 3x | V3 | 1.352 | 1.3838 | 1.3911 | 1.3172 | 1.352 | 1.3499 |
+| 3x | V3 Hybrid | 1.5043 | 1.5515 | 1.5528 | 1.4623 | 1.4986 | 1.4963 |
+| 3x | V3.5 | 1.7235 | 1.7592 | 1.7597 | 1.6435 | 1.684 | 1.6881 |
+| 3x | V3.5 Hybrid | 1.8629 | 1.9218 | 1.918 | 1.7864 | 1.8339 | 1.8432 |
+| 3x | V4 | 1.3057 | 1.3316 | 1.3398 | 1.2578 | 1.2864 | 1.2855 |
+| 3x | V4 Hybrid | 1.44 | 1.4724 | 1.48 | 1.3804 | 1.4124 | 1.4202 |
+| 3x | Learned | 1.4517 | 1.4654 | 1.461 | 1.4079 | 1.4213 | 1.4254 |
+| 3x | Learned (`learnedHalf`) | 1.1581 | 1.174 | 1.178 | 1.119 | 1.135 | 1.1408 |
+| 4x | V1 | 0.5006 | 0.5108 | 0.5093 | 0.4477 | 0.4528 | 0.4591 |
+| 4x | V2 Performance | 0.3919 | 0.3971 | 0.3951 | 0.358 | 0.3638 | 0.3657 |
+| 4x | V2 Quality | 0.5817 | 0.5844 | 0.5866 | 0.5382 | 0.5455 | 0.5471 |
+| 4x | V3 | 1.6254 | 1.6687 | 1.6637 | 1.5816 | 1.6116 | 1.6139 |
+| 4x | V3 Hybrid | 1.8488 | 1.8937 | 1.895 | 1.7964 | 1.835 | 1.8368 |
+| 4x | V3.5 | 2.0045 | 2.0407 | 2.0428 | 1.923 | 1.95 | 1.9523 |
+| 4x | V3.5 Hybrid | 2.2196 | 2.2542 | 2.2716 | 2.1429 | 2.1732 | 2.175 |
+| 4x | V4 | 1.6212 | 1.6367 | 1.6474 | 1.5711 | 1.5943 | 1.6033 |
+| 4x | V4 Hybrid | 1.814 | 1.8362 | 1.838 | 1.7681 | 1.7853 | 1.7999 |
+| 4x | Learned | 1.5161 | 1.5303 | 1.5387 | 1.4734 | 1.49 | 1.4957 |
+| 4x | Learned (`learnedHalf`) | 1.2388 | 1.2667 | 1.2617 | 1.1955 | 1.2006 | 1.2108 |
+| 5x | V1 | 0.5996 | 0.6072 | 0.6079 | 0.5399 | 0.5453 | 0.5427 |
+| 5x | V2 Performance | 0.4884 | 0.4964 | 0.4999 | 0.4525 | 0.4578 | 0.4597 |
+| 5x | V2 Quality | 0.7288 | 0.734 | 0.7376 | 0.6799 | 0.6849 | 0.6962 |
+| 5x | V3 | 1.907 | 1.9514 | 1.9391 | 1.8498 | 1.8791 | 1.8742 |
+| 5x | V3 Hybrid | 2.2188 | 2.2472 | 2.247 | 2.1424 | 2.1642 | 2.1708 |
+| 5x | V3.5 | 2.288 | 2.3163 | 2.3138 | 2.1797 | 2.2195 | 2.2245 |
+| 5x | V3.5 Hybrid | 2.576 | 2.5906 | 2.6083 | 2.481 | 2.5145 | 2.5196 |
+| 5x | V4 | 1.9394 | 1.9645 | 1.9668 | 1.8827 | 1.9026 | 1.9065 |
+| 5x | V4 Hybrid | 2.2114 | 2.2295 | 2.2416 | 2.1412 | 2.1613 | 2.1661 |
+| 5x | Learned | 1.616 | 1.6295 | 1.6256 | 1.5687 | 1.5762 | 1.5873 |
+| 5x | Learned (`learnedHalf`) | 1.3305 | 1.3427 | 1.3527 | 1.282 | 1.2941 | 1.3353 |
+| 6x | V1 | 0.6774 | 0.6812 | 0.6814 | 0.6083 | 0.6046 | 0.6144 |
+| 6x | V2 Performance | 0.5683 | 0.5696 | 0.5707 | 0.5237 | 0.527 | 0.5273 |
+| 6x | V2 Quality | 0.838 | 0.8442 | 0.8487 | 0.7833 | 0.792 | 0.7929 |
+| 6x | V3 | 2.1907 | 2.206 | 2.2185 | 2.1078 | 2.1424 | 2.1443 |
+| 6x | V3 Hybrid | 2.5527 | 2.5772 | 2.5804 | 2.4848 | 2.5006 | 2.5023 |
+| 6x | V3.5 | 2.5549 | 2.5769 | 2.5845 | 2.4541 | 2.4799 | 2.4917 |
+| 6x | V3.5 Hybrid | 2.9156 | 2.9574 | 2.9484 | 2.8152 | 2.8455 | 2.8514 |
+| 6x | V4 | 2.2503 | 2.27 | 2.2722 | 2.1904 | 2.2065 | 2.2097 |
+| 6x | V4 Hybrid | 2.5807 | 2.606 | 2.6112 | 2.5092 | 2.5335 | 2.5417 |
+| 6x | Learned | 1.6906 | 1.701 | 1.7014 | 1.6368 | 1.6504 | 1.6533 |
+| 6x | Learned (`learnedHalf`) | 1.4207 | 1.4417 | 1.4343 | 1.3555 | 1.3566 | 1.3454 |
+| 7x | V1 | 0.7683 | 0.7691 | 0.77 | 0.6952 | 0.6996 | 0.6964 |
+| 7x | V2 Performance | 0.671 | 0.6741 | 0.6724 | 0.6153 | 0.615 | 0.6155 |
+| 7x | V2 Quality | 0.9887 | 0.991 | 1.0034 | 0.9244 | 0.9405 | 0.9361 |
+| 7x | V3 | 2.4596 | 2.4737 | 2.4874 | 2.3875 | 2.3996 | 2.4062 |
+| 7x | V3 Hybrid | 2.9075 | 2.9223 | 2.9272 | 2.8283 | 2.8327 | 2.8346 |
+| 7x | V3.5 | 2.8306 | 2.8562 | 2.8495 | 2.7233 | 2.7322 | 2.745 |
+| 7x | V3.5 Hybrid | 3.2747 | 3.2993 | 3.3008 | 3.1614 | 3.1808 | 3.1789 |
+| 7x | V4 | 2.5717 | 2.5882 | 2.5865 | 2.4998 | 2.5162 | 2.5159 |
+| 7x | V4 Hybrid | 2.9681 | 2.9858 | 2.9915 | 2.8867 | 2.8983 | 2.9121 |
+| 7x | Learned | 1.7932 | 1.7962 | 1.8097 | 1.7272 | 1.7344 | 1.744 |
+| 7x | Learned (`learnedHalf`) | 1.5168 | 1.5305 | 1.5296 | 1.4464 | 1.4327 | 1.4518 |
+| 8x | V1 | 0.8327 | 0.8411 | 0.8492 | 0.7667 | 0.7692 | 0.7677 |
+| 8x | V2 Performance | 0.7468 | 0.7476 | 0.75 | 0.689 | 0.6893 | 0.6969 |
+| 8x | V2 Quality | 1.1091 | 1.113 | 1.1175 | 1.0356 | 1.0348 | 1.0451 |
+| 8x | V3 | 2.747 | 2.751 | 2.7618 | 2.6351 | 2.662 | 2.6576 |
+| 8x | V3 Hybrid | 3.2621 | 3.2594 | 3.2604 | 3.1468 | 3.1729 | 3.1766 |
+| 8x | V3.5 | 3.0978 | 3.1148 | 3.1247 | 2.9845 | 3.003 | 3.0023 |
+| 8x | V3.5 Hybrid | 3.6174 | 3.6325 | 3.6433 | 3.487 | 3.5074 | 3.5216 |
+| 8x | V4 | 2.8884 | 2.8983 | 2.8994 | 2.8061 | 2.8148 | 2.8241 |
+| 8x | V4 Hybrid | 3.3506 | 3.3681 | 3.3752 | 3.2597 | 3.2797 | 3.2885 |
+| 8x | Learned | 1.8678 | 1.8736 | 1.8852 | 1.8029 | 1.8065 | 1.8052 |
+| 8x | Learned (`learnedHalf`) | 1.5903 | 1.6044 | 1.6101 | 1.5149 | 1.5129 | 1.5283 |
+
+**1920x1080, Perf (`flowScale` 4)**
+
+| Multiplier | Version | Profiled 1 | Profiled 2 | Profiled 3 | Back-to-back 1 | Back-to-back 2 | Back-to-back 3 |
+|---|---|---|---|---|---|---|---|
+| 2x | V1 | 0.205 | 0.2052 | 0.204 | 0.1847 | 0.1821 | 0.1841 |
+| 2x | V2 Performance | 0.1552 | 0.1551 | 0.1542 | 0.1423 | 0.1449 | 0.145 |
+| 2x | V2 Quality | 0.2142 | 0.2124 | 0.2135 | 0.2035 | 0.2016 | 0.2035 |
+| 2x | V3 | 0.5944 | 0.5869 | 0.59 | 0.5575 | 0.5576 | 0.5585 |
+| 2x | V3 Hybrid | 0.658 | 0.6617 | 0.6623 | 0.6287 | 0.6306 | 0.6302 |
+| 2x | V3.5 | 0.8097 | 0.7998 | 0.8086 | 0.7354 | 0.7381 | 0.7389 |
+| 2x | V3.5 Hybrid | 0.8782 | 0.8777 | 0.8828 | 0.8052 | 0.8079 | 0.8082 |
+| 2x | V4 | 0.6471 | 0.6482 | 0.6488 | 0.6161 | 0.6185 | 0.6186 |
+| 2x | V4 Hybrid | 0.725 | 0.7286 | 0.7256 | 0.69 | 0.6948 | 0.6939 |
+
+**2560x1440, default settings**
+
+| Multiplier | Version | Profiled 1 | Profiled 2 | Profiled 3 | Back-to-back 1 | Back-to-back 2 | Back-to-back 3 |
+|---|---|---|---|---|---|---|---|
+| 2x | V1 | 0.5048 | 0.5088 | 0.5044 | 0.461 | 0.4663 | 0.4667 |
+| 2x | V2 Performance | 0.3451 | 0.3479 | 0.3472 | 0.3234 | 0.3262 | 0.3258 |
+| 2x | V2 Quality | 0.5274 | 0.5311 | 0.5262 | 0.4992 | 0.5026 | 0.501 |
+| 2x | V3 | 1.9148 | 1.9286 | 1.9306 | 1.863 | 1.8767 | 1.8762 |
+| 2x | V3 Hybrid | 2.0493 | 2.0609 | 2.0581 | 1.9975 | 2.0092 | 2.0092 |
+| 2x | V3.5 | 2.338 | 2.365 | 2.3727 | 2.2677 | 2.2825 | 2.2848 |
+| 2x | V3.5 Hybrid | 2.4662 | 2.4838 | 2.4817 | 2.4012 | 2.4151 | 2.4148 |
+| 2x | V4 | 1.5978 | 1.6026 | 1.6141 | 1.5526 | 1.5621 | 1.5612 |
+| 2x | V4 Hybrid | 1.7049 | 1.7132 | 1.7106 | 1.6665 | 1.6728 | 1.6736 |
+| 2x | Learned | 2.6997 | 2.7106 | 2.7395 | 2.6914 | 2.6915 | 2.7183 |
+| 2x | Learned (`learnedHalf`) | 1.7766 | 1.7737 | 1.7836 | 1.7237 | 1.7249 | 1.7346 |
+
+</details>
 
 ## Picture quality
 
@@ -83,7 +218,7 @@ PSNR against real in-between frames, higher is closer. Each paragraph is its own
 - **V3.5 against V3**, held-out and real-scene pairs in five groups: between +0.007 and +0.41 dB per group.
 - **23 held-out pairs, V3 blends:** rule 31.27 dB, Fluidity 31.19, Consistency 31.08. The learned blends are tuned for how motion looks, not for PSNR.
 - **Learned:** +0.31 dB over V1 on a separate set of 14 clips.
-- **V4.0:** no quality measurement yet.
+- **V4:** no quality measurement yet.
 
 ## Features
 

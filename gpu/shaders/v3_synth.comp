@@ -26,7 +26,7 @@
 // per output pixel (V3.md 3.16), every pc.lw-th pixel of the raster, the first pc.lh of them, into the T-field slot after the interior ones.
 // Settings::v3Blend (-DV3B=1 build, P_V3_SYNTH_B, Rgba8 / Bgra8 only): mode bits 4..7 = the variant 1..V3B_NETS (1 Fluidity, 2 Consistency; host: V3M_BLEND_SHIFT, kV3BlendMax); the plain build does not read them.
 // The per-format variants (step F) go through the V3_* macros of v3_format.glsl (YUV also writes its CbCr plane once per 2x2 block, as v2_morph.glsl).
-// -DV4=1 (MotionVersion::V4, gpu/V4.md section 7; with -DV3B=1 = V4.0 Hybrid): per interior sample C = mix(easy, hard, h). "hard" is steps 3..7 above with
+// -DV4=1 (MotionVersion::V4, gpu/V4.md section 7; with -DV3B=1 = V4 Hybrid): per interior sample C = mix(easy, hard, h). "hard" is steps 3..7 above with
 // two changes (only clear failures smear; the smear sets also move along the blur vector v3_project -DV4=1 stored), "easy" one moved sample of the nearer
 // frame plus the other frame's low-pass difference. Each is computed only where its share is not 0. Sign convention of the T-field (v3_project: gA = F01,
 // gB = F10, full-resolution px here): for a sure pixel gA = v and gB = -v (v = the motion prev -> curr), the taps are prev(x - t v), curr(x + (1 - t) v).
